@@ -12,7 +12,8 @@ agent 执行的每条命令都在**它所在的机器**上运行。`bench` 要�
 
 ## 机器要求
 - 架构：**Hopper（sm_90）**。平台是 H20；H100/H200 同架构但算力/带宽比例不同，见 `docs/ARCHITECTURE.md §4`。
-- 需要：能装 Triton、cutlass-dsl **4.3.5**、CUDA toolkit；最好有 root 以便锁频；最好 ncu 可用。
+- 需要：能装 Triton、cutlass-dsl **4.3.5**、CUDA toolkit；**ncu 可用（已确认）**；最好有 root 以便锁频。
+- 隔离用户（见下）也要能跑 ncu：部署时用 `agent` 用户实测。
 - 数量：至少 1 卡。多题并行 bench 时 GPU 会成为瓶颈，见 `harness/loop/README.md`。
 
 ## 用户与权限（硬约束）

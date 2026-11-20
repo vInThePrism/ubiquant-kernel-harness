@@ -24,7 +24,8 @@
 
 ## 环境
 
-- [ ] 租哪种 Hopper 机？（H100/H200/H20；是否有 root 以锁频；ncu 是否可用——容器里常缺 perf counter 权限）
+- [x] ncu 可用（用户确认：自有租卡有权限）。待实测：低权限 `agent` 用户是否同样能跑 ncu
+- [ ] 租哪种 Hopper 机？（H100/H200/H20；是否有 root 以锁频）
 - [ ] 本地 Triton / PyTorch / CUDA 版本，尽量对齐平台镜像（cutlass-dsl 固定 4.3.5；其余未公布）
 - [ ] Claude Code 与 Codex CLI 的订阅额度窗口实际能撑多少轮迭代
 

@@ -16,4 +16,6 @@
 `{"kernels": [...], "metrics": {...}, "bottleneck": "memory|compute|underutilized", "notes": [...]}`
 
 ## 备注
-容器里 ncu 常因缺少 perf counter 权限不可用；此时退化为 torch profiler + 手算 roofline，并在输出中明确标注"无硬件计数器"。
+- 开发机的 ncu 权限已确认（用户自有租卡）→ `profile` 以 **ncu 为主路径**，torch profiler 只用于列 kernel。
+- **注意**：agent 若以独立低权限用户运行，该用户也必须有 ncu 的 perf counter 权限（默认常限制为管理员），否则 `profile` 会在 agent 侧失败。部署时先用 agent 用户实测一次 ncu。
+- 若 ncu 调用失败，`profile` 报告 harness 错误（退出码 2），**不静默降级**，避免 agent 在没有硬件指标的情况下盲猜。
