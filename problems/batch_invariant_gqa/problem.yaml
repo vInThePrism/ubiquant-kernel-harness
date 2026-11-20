@@ -1,0 +1,15 @@
+id: batch_invariant_gqa
+title: Batch-invariant GQA
+base_score: 1000        # 上限 1500
+spec_status: pending    # 题面未抄录
+language: TBD           # cuda_cpp | triton | cute_dsl
+entry: TBD              # 平台编辑器生成的入口签名，不得改
+solution_file: TBD
+dtypes: TBD
+tolerance: {atol: TBD, rtol: TBD}
+correctness_shapes: []  # TBD，须为 perf_cases 的超集
+perf_cases: []          # TBD，共 n 个，每个权重 base_score/n
+baseline_ms: []         # TBD，开赛时冻结；未知时用 reference 代理
+constraints: []         # TBD，题面特有的实现约束
+extra_checks:
+  - batch_invariance    # 具体定义待题面确认；预期为"同一样本在不同 batch 组合下结果逐位一致"

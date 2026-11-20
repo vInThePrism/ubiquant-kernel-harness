@@ -1,0 +1,26 @@
+# 题面原文/赛事材料：规则不允许传播，只留本地
+problems/*/spec/
+spec/
+
+# 运行产物
+__pycache__/
+*.pyc
+*.so
+*.o
+*.cubin
+*.ptx
+.triton/
+build/
+logs/
+*.ncu-rep
+*.nsys-rep
+
+# 凭据与本地配置
+.env
+*.key
+.claude/settings.local.json
+.codex/auth.json
+
+# 临时
+scratch/
+*.tmp
