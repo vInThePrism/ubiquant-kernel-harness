@@ -1,0 +1,14 @@
+# 每个 agent 是一条命令模板。{prompt} 会被替换成本轮指令（整段文本作为一个参数传入）。
+# 跨模型复用：驱动只依赖"能在仓库目录里读写文件、跑命令、读完指令后退出"的 CLI。
+# 标志位以各 CLI 的 --help 为准，装好后先手动跑一次核对。
+
+[claude]
+cmd = ["claude", "-p", "{prompt}", "--permission-mode", "acceptEdits",
+       "--allowedTools", "Read,Edit,Write,Bash(python -m harness.*),Bash(git diff*),Bash(cat *),Bash(ls *)"]
+
+[codex]
+cmd = ["codex", "exec", "--full-auto", "{prompt}"]
+
+# 示例：任何其他 CLI agent
+[custom]
+cmd = ["bash", "-lc", "echo '{prompt}' > /dev/null"]

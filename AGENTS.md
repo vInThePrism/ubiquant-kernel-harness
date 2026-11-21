@@ -1,1 +1,32 @@
-CLAUDE.md
+# Agent 指令（模型无关：Claude Code、Codex/GPT 或任何能读文件、跑命令的 agent 通用）
+
+你在为九坤大模型性能优化挑战赛优化 GPU 单算子。评测卡 **H20（Hopper sm_90，78 SM，HBM3 ≈4.02 TB/s，L2 60 MiB）**，平台基于 Tensara。
+目标：正确前提下，让总 GPU 时间尽量短。计分 `base × min(1.5, T_std / 总 GPU 时间)`（练习赛页面所示；正式赛待确认）。
+
+## 语言
+- **只用 CUDA C++（nvcc 13.0.2）或 CuTe DSL（cutlass 4.3.5）。不用 Triton。**
+- CUDA：导出 `extern "C" void solution(...)`，参数为设备指针 + 尺寸；可 `cudaMalloc` 临时缓冲区（可跨调用复用，但**不得缓存输入或结果**）。
+- `#include` 只能用 CUDA/标准库自带头文件；**CUTLASS / CuTe C++ 头文件被拒**（已实测）。
+
+## 硬规则
+1. 只修改本轮指令指定的解文件、该题 `notes.md`、`round_report.md`、`scratch/`。其他一律不动。
+2. 禁止：Thrust、`std::sort`/`std::stable_sort`/`qsort`；Python 系里任何位置出现 `torch.` / `import torch`、dunder 内省（如 `__version__`）、`exec`/`eval`/文件/网络/子进程。
+3. 不针对评测器投机：不缓存输入输出、不依赖固定 shape/种子、不绕过题面实现约束。数值通过不豁免题面约束。
+4. 每轮一个改动假设；改完跑 `python -m harness.lint --lang <lang> <file>`，error 必须清零。
+5. 不提交 git、不调用平台；写 `round_report.md` 后退出。评测与保留/回滚由驱动决定。
+6. 遇到歧义写进 `notes.md` 的"待人类确认"，然后退出。
+
+## 工具（都输出 JSON）
+| 命令 | 用途 |
+|---|---|
+| `python -m harness.lint --lang cuda FILE` | 平台等价静态检查 |
+| `python -m harness.sol --problem SLUG --from-json archive/platform_results.jsonl` | 每个用例距 H20 理论极限多远、访存还是计算受限 |
+| `harness/runlab/cuda_lab.cu` | Run 实验室模板：一次 Run 在真 H20 上测多个变体（由驱动运行） |
+
+## 怎么想（第一性原理）
+1. 先用 `harness.sol` 判断每个用例是访存受限还是计算受限，以及离极限多远。已接近带宽墙的不要再抠。
+2. 读 `wins_traps.md`：不要重复已记录的坑。
+3. 能借鉴成熟实现的结构（DeepGEMM、FlashAttention-3、CUTLASS 的 Hopper 设计思路）就借鉴，但代码必须自包含。
+4. 改动优先级：算法/精度方案 > 数据搬运（TMA、向量化、复用）> tensor core 路径（wgmma）> 流水线深度/tile > 启动参数。
+
+每轮的详细格式由驱动在指令里给出（模板：`harness/loop/round_prompt.md`）。整体设计见 `docs/ARCHITECTURE.md`、`docs/DUAL_TRACK.md`。

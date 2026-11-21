@@ -8,7 +8,7 @@
 ## 它是什么
 
 Claude Code / Codex CLI 是现成的 agent（模型 + 循环 + 工具）。本仓库是它们的 **harness**：
-指令、判卷人、状态存储、护栏、知识。agent 在本仓库目录里启动，读 `CLAUDE.md` / `PROGRAM.md`，
+指令、判卷人、状态存储、护栏、知识。agent 在本仓库目录里启动，读 `AGENTS.md`（`CLAUDE.md` 为其软链接，Claude Code 与 Codex/GPT 通用），
 调用 `harness/` 里的命令，只修改自己被允许修改的文件。
 
 ```
@@ -17,12 +17,23 @@ Claude Code / Codex CLI 是现成的 agent（模型 + 循环 + 工具）。本�
                                         └─ 本地镜像评测（尽量贴近平台） ──▶ 候选解 ──▶ 人工/浏览器提交平台
 ```
 
+## 快速开始（B 轨：只用平台，不需要租卡）
+
+在你自己的电脑上（需要能弹出浏览器）：
+```bash
+pip install playwright && python -m playwright install chromium
+python -m harness.platform_exec login            # 弹出浏览器，手动用队长 GitHub 登录一次
+python -m harness.loop --problem gemm-relu --agent codex --rounds 10      # 或 --agent claude，或 claude,codex 轮流
+```
+- 每轮：agent 改一个解文件并写 `round_report.md` → 驱动 lint → 平台 Submit → 保留/回滚 → 记 `archive/rounds.jsonl`、`wins_traps.md`。
+- 练习赛自动提交；正式赛 `platform_exec` 会逐次要求你确认（自动化是否允许尚待主办方答复）。
+- 换模型只改 `harness/loop/agents.toml`；指令只有 `AGENTS.md` 一份。
+
 ## 目录
 
 | 路径 | 内容 | 谁能写 |
 |---|---|---|
-| `CLAUDE.md` / `AGENTS.md` | agent 入口（`AGENTS.md` 是软链接） | 人 |
-| `PROGRAM.md` | 单轮规程 | 人 |
+| `AGENTS.md`（`CLAUDE.md` 软链接） | 唯一的 agent 指令，模型无关 | 人 |
 | `docs/` | 架构、调研、规则摘要、待确认问题、知识库 | 人 |
 | `vendor/` | 第三方代码原样引入（Tensara、SOL-ExecBench、KernelAgent 等），清单见 `vendor/VENDOR.md` | 人 |
 | `harness/` | L0 平台镜像 → L1 lint/check → L2 bench → L3 profile → L4 档案/记忆 → L5 pack，加 guard 与驱动 | 人 |

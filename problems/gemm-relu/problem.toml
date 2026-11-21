@@ -1,0 +1,5 @@
+contest = "practice-2026-11-21"   # 练习赛；北京时间 11-22 10:00 结束
+lang = "cuda"
+solution = "problems/gemm-relu/solution/solution.cu"
+base = 1000.0
+t_std_ms = 1.75299
