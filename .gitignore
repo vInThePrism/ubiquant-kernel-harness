@@ -24,3 +24,6 @@ logs/
 # 临时
 scratch/
 *.tmp
+
+# 每轮临时报告
+problems/*/round_report.md

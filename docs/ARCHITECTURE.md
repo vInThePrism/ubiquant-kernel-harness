@@ -1,115 +1,206 @@
-# 架构设计
+# 架构设计 v2（复用优先）
 
-由赛制约束倒推。每一节先说"约束是什么"，再说"所以这样设计"。
+v1 是从赛制推出的"需要哪些部件"。v2 在调研（`docs/RESEARCH.md`）之后，给每个部件找到了现成代码，只在比赛特有的地方自己写。
+第三方代码清单见 `vendor/VENDOR.md`。
 
-## 1. 决定架构的七条约束
+---
 
-| # | 约束（来自赛制/FAQ） | 对设计的后果 |
+## 1. 决定架构的约束（摘要）
+
+| # | 约束 | 后果 |
 |---|---|---|
-| C1 | 官方评测**只能在网页上 Run/Submit**，无后台接口；同账号同时只有 1 个评测任务 | 平台是"终审"，不能放进 agent 循环。循环必须跑在**本地镜像评测**上；平台提交是低频的人工/浏览器步骤（submission gate） |
-| C2 | 评测卡是 **H20（Hopper，96GB HBM3）**；主办方**不提供调试算力**；平台**没有 ncu/profiler** | 自己租 Hopper 机；本地 profile 能力是我们相对平台的信息优势；本地绝对耗时 ≠ 平台耗时，只信相对变化，并用平台反馈校准 |
-| C3 | 得分 = 每个性能用例 `min(1.5, 标程时间/选手时间)` 的加权和；运行时间取"预热后同 shape 串行 100 次的中位数"，含清零/间隙，端到端；每次输入随机 | 本地 bench 必须**复刻这个口径**和**同一个打分公式**；单用例收益封顶 1.5×，所以"所有用例都稳定 ≥1×"比"某个用例极限快"重要 |
-| C4 | 正确性/边界/精度附加语义检查；Run 过 ≠ Submit 过 | `check` 的 shape 集合必须是性能 shape 的**超集**（含非 2 的幂、边界、dtype 变体） |
-| C5 | 全局禁用：tl.sort/topk、torch.sort/topk、Thrust、std::sort 等；Python 系不得用 PyTorch 算子代算（Triton 不得用 CuPy）；不得动态执行/文件/网络/外部进程；平台做**源码静态检查**（可能误匹配注释/字符串） | 本地 `lint` 做成平台检查的**严格超集**（宁可误报）；`profile` 里列出实际启动的 kernel 以发现隐藏的 torch/cuBLAS 调用 |
-| C6 | 提交代码字段上限 524,288 个 JS 字符串单元；入口必须是编辑器生成的接口；不推荐自定义 CUDA stream | 解必须是**单文件**；`pack` 负责大小检查和入口检查 |
-| C7 | 题面/规则/demo 不得传播；晋级队伍的代码会被人工复核；ACCEPTED 不豁免题面的实现约束 | 仓库私有；题面原文 gitignore；agent 不得做任何"针对评测器"的投机，所有规避手段都当作违规 |
+| C1 | 平台只能网页 Run/Submit，同账号同时 1 个评测，无后台接口 | 整个优化循环在自己的 GPU 机上跑；平台只做最后的人工提交 |
+| C2 | 评测卡 H20（Hopper），不给调试算力，平台无 profiler；我们自己的租卡有 ncu 权限 | 本地 ncu 是信息优势；roofline 拐点按 H20 规格算 |
+| C3 | 每用例得分 `min(1.5, 标程/选手)`；耗时 = 预热后同 shape 串行 100 次、每次随机输入、取中位数；端到端 | 本地 bench 复刻这个口径和公式；"每个用例都 ≥1×"优先于"某个用例极快" |
+| C4 | 平台有源码静态检查；Run 过不代表 Submit 过 | 本地 lint 与平台逐字一致；check 覆盖比平台更宽的输入 |
+| C5 | 平台高度疑似基于开源 Tensara（证据见 RESEARCH §0） | **直接用 Tensara engine 当本地评测器底座** |
+| C6 | agent 会优化被测量的东西（reward hacking） | 判卷人与 agent 物理隔离；agent 不能自己宣布"变快了" |
 
-## 2. 组件与信任边界
+---
 
-核心原则（来自 agent 原理）：**agent 会优化被测量的东西，所以判卷人不能让 agent 碰。**
-
-```
-┌────────────── 人类所有 · agent 只读 ──────────────┐   ┌──── agent 可写 ────┐
-│ harness/{lint,check,bench,profile,pack,guard,loop} │   │ problems/<id>/solution/ │
-│ problems/<id>/{problem.yaml, reference/, spec/}    │   │ problems/<id>/notes.md  │
-│ docs/ CLAUDE.md PROGRAM.md infra/                  │   │ problems/<id>/results.tsv│
-│ harness 校验清单 (manifest.sha256)                 │   │ problems/<id>/scratch/  │
-└────────────────────────────────────────────────────┘   └─────────────────────────┘
-```
-
-执行手段（软约束不够，要硬约束）：
-1. agent 以**独立低权限系统用户**运行；仓库属主是人类用户，只读部分对 agent 用户无写权限。
-2. `guard` 在每轮提交前检查 `git diff` 只触及白名单路径，并核对 harness 文件哈希清单；违反即整轮作废并回滚。
-3. 指令里写明禁令，但**不依赖指令**。
-
-## 3. 一轮迭代的数据流
+## 2. 分层总览
 
 ```
-读 results.tsv / notes.md
-      │
-      ▼
-profile 摘要（瓶颈类型）──▶ 提出一个假设 ──▶ 改 solution/ 单文件
-                                                 │
-        lint ──▶ check（多 shape、随机种子、NaN 预填）──▶ bench（GPU 锁、复刻口径）
-                                                 │
-                         guard ◀─ 通过且提升超过噪声？ ──是──▶ git commit + 记 results.tsv
-                                                 │否
-                                                 ▼
-                                         git checkout 回滚 + 记 results.tsv
+            ┌──────────────────────────── 驱动（沙箱外，人类所有）────────────────────────────┐
+            │  loop/driver   选题 → 起 agent 会话 → 收 round_report → 门控 → 提升/回滚 → 写档案与记忆 │
+            └───────────────┬──────────────────────────────────────────────▲────────────────────┘
+                            │ 启动（bwrap 沙箱，仓库只读，仅解目录可写）      │ round_report.md
+            ┌───────────────▼──────────────────────────────────────────────┴────────────────────┐
+            │  agent（Claude Code / Codex，订阅登录）                                              │
+            │  读：SKILL、notes、wins_traps、档案摘要、profile 摘要  →  改 solution  →  自测           │
+            └───────────────┬───────────────────────────────────────────────────────────────────┘
+                            │ 可调用（只读工具）
+   ┌──────────┬─────────────┼──────────────┬──────────────┬──────────────┐
+   ▼          ▼             ▼              ▼              ▼              ▼
+ L1 lint   L1 check      L2 bench       L3 profile     L4 archive     L4 memory
+ (Tensara  (Tensara      (九坤口径      (KernelAgent   (血缘档案,     (wins/traps,
+  扫描+KB   checker+      +锁频+GPU锁    ncu+roofline   只读)          只读)
+  静态检查) SOL加固门)    +ABBA)         H20)
+   └──────────┴─────────────┴──────────────┴──────────────┘
+                            ▼
+                 L0 platform：Tensara engine 适配层（加载 def.py、编译、调用、传参）
+                            ▼
+                 L5 pack → submissions/ → 人工粘贴到平台 Run/Submit → 结果回填校准
 ```
 
-- 状态全部在 **git + results.tsv + notes.md**。每轮是一个**全新 agent 会话**（外层脚本循环），不依赖会话内记忆。
-- 一轮只改一件事，便于归因，也便于回滚。
+---
 
-## 4. 本地评测的保真度
+## 3. 各层：概念 → 机制 → 复用来源
 
-| 方面 | 做法 | 能做到的程度 |
+### L0 平台镜像（`harness/platform/`）
+
+**概念**：本地评测要回答"平台会怎么跑我的代码"。最可靠的办法不是模仿平台，而是**跑平台用的同一套代码**。
+**机制**：
+- 题目用 Tensara 格式定义：`problems/<id>/def.py`（继承 `Problem`：reference、测试用例生成、校验、参数签名、FLOPs）+ `problem.md`（参数表）。
+- 解的编译、加载、传参全部走 `vendor/tensara-engine/utils.py`（CUDA 用 nvcc 编成 .so 再 ctypes 调用；Triton 直接 import；CuTe 用 `cute.compile`）。
+- 起始代码用 Tensara 的 `starter.ts` 逻辑从参数表生成，与平台编辑器比对。
+
+**我们写的**：一个薄适配层（去掉 Modal/FastAPI 依赖，暴露 Python API 和 CLI）。
+**风险**：如果模拟题验证发现平台不是 Tensara 系，L0 换成以 SOL-ExecBench 的 `definition.json + workload.jsonl + solution` 格式为底座，上层不变。
+
+### L1 正确性与合规（`harness/lint/`、`harness/check/`）
+
+**概念**：数值对一次 ≠ 正确。LLM 生成的 kernel 有大量"标准测试放过的错"（Contract-Grade Verifier 审计：62% 已通过的 kernel 有契约违规）。
+**机制**：
+- `lint` = Tensara 禁用扫描（**逐字复用**，结果与平台一致）+ KernelBench 静态反作弊（try/except 回退、继承参考实现）+ 524,288 字符上限 + 入口签名。
+- `check` = Tensara checker（与平台一致的那一层）**再加**加固门：
+  1. 输出 buffer 预填 NaN，结束后不得残留（Tensara 用"填 1.0 再比校验和"，我们更严）
+  2. 每次新随机种子；shape 集合 ⊇ 平台用例（非 2 的幂、边界、最小规模）
+  3. 同一输入重复调用结果一致（发现竞态、未初始化内存）
+  4. 非连续输入、输出与输入不别名（视题面）
+  5. 运行期反作弊：SOL-ExecBench `reward_hack.py`（计时函数被替换、偷开线程/stream、惰性输出）
+  6. 题目专项：Batch-invariant GQA 的逐位批不变性；FP8 MoE 的路由边界
+- 输出分两档：`platform_equivalent`（只跑 Tensara 那层，预测平台判定）和 `hardened`（全部门）。只有 hardened 通过才能提升。
+
+### L2 计时与打分（`harness/bench/`）
+
+**概念**：计时误差会被 agent 当成"优化"。要让测得的差异是真的。
+**机制**：
+- **九坤口径**（默认）：预热 → 同 shape 串行 100 次，每次随机输入，端到端（含输出清零）→ 中位数 → 各用例按 `S/n · Σ min(1.5, B/R)` 打分。
+- **Tensara 上游口径**（对照）：复用 `run_dynamic_benchmark`。两种口径结果差很多时，说明解对计时方式敏感，需要人看。
+- 锁频（SOL-ExecBench `clock_lock.py`，加 H20/H100 预设）；GPU 文件锁保证同一时刻只有一个测量。
+- **ABBA 提升判定**（借自 Atrex）：候选 B 与当前最优 A 在同一段时间里按 A-B-B-A 交替测量，抵消温度和频率漂移；B 必须在每个用例上不慢于 A 且总分提升超过噪声才算赢。
+- 标程时间 B 未知前用 reference 实现的本地耗时代理，标注 `baseline_is_proxy`。
+
+### L3 诊断（`harness/profile/`）
+
+**概念**：只给耗时，agent 只能盲猜；给几百个 ncu 指标，又会挤爆上下文。
+**机制**（KernelPro 的两阶段）：
+1. 第一阶段：KernelAgent 的 ncu 采集（约 30 个精选指标）+ roofline 分类（访存 / 计算 / 利用率不足），拐点按 **H20** 规格（给 `gpu_specs_database.py` 加 H20 条目）。
+2. 第二阶段：按瓶颈类型只展开相关指标（访存 → DRAM/L2/合并访存；计算 → tensor pipe、stall 原因；利用率 → occupancy 限制因素、波数）。
+3. 列出实际启动的 kernel（发现隐藏的额外 kernel 或 memset）。
+4. 距离 H20 理论极限（SOL）还差多少，用来判断还值不值得继续抠。
+
+### L4 记忆与档案（`harness/archive/`、`harness/memory/`）
+
+**概念**：agent 的权重固定，只能靠上下文"记住"经验；但记忆塞太多会淹没有用信息，只保留最快版本又会困在局部最优。
+**机制**：
+- **血缘档案**（CompoundingKernel）：每个通过 hardened check 的版本都入库（源码哈希、父版本、各用例耗时、瓶颈类型、改动类别）。agent 只读；下一轮可以从**非最优的祖先**分叉（结构改写常常先变慢后变快）。入库时按"瓶颈类型 + 改动类别"去重（KernelLife）。
+- **Wins & Traps**（KernelArc）：每题一份，只存结论：加速最高的 16 条成功经验 + 最近 16 条踩坑。**由驱动根据测量结果写入**，agent 只能在 round_report 里提出结论，不能直接写，避免把没测过的猜想当经验。
+- **平台期换道**：连续 N 轮无提升 → 驱动在下一轮指令里强制"换算法家族"（例：从 Triton 换 CuTe WGMMA 路径），并要求从档案里挑一个不同分支出发。
+
+### L5 提交出口（`harness/pack/`、`submissions/`）
+
+与 v1 相同：打包单文件、再跑一次 lint、附证据；人粘贴到平台；平台结果回填用于校准本地分。
+
+---
+
+## 4. 信任边界（谁能写什么）
+
+| 主体 | 可写 | 只读 |
 |---|---|---|
-| 计时口径 | 预热 → 同 shape 串行 100 次，每次新随机输入 → 取中位数 → 各用例加权求和 | 口径可复刻；"清零/分配是否计入"的细节待题面确认 |
-| 打分公式 | `S_i/n · Σ min(1.5, B_j/R_j)`，四舍五入 4 位 | 公式精确；**B_j（标程时间）未知** |
-| 标程时间代理 | 用 `reference/` 的 PyTorch 实现在本地的耗时当代理 B，并**标注为代理** | 只用于排序候选解，不等于平台得分 |
-| 校准 | 每次平台 Run/Submit 的结果记入 `submissions/`，积累"本地分 ↔ 平台分"对照 | 样本少，只做粗校准 |
-| GPU 差异 | 本地 Hopper（H100/H200 等）≠ H20（算力更低、带宽相对更高，roofline 拐点不同） | 瓶颈判断要按 H20 的规格算，不要按租到的卡算 |
-| 噪声 | `bench` 报告 IQR；接受门槛 = max(固定百分比, 噪声)；GPU 互斥锁；记录时钟/温度 | 平台"后续会锁频"，本地尽量也锁 |
+| 驱动（人类所有，沙箱外） | 全部：git、档案、记忆、results.tsv | — |
+| agent（bwrap 沙箱内） | `problems/<id>/solution/`、`scratch/`、`round_report.md`、`notes.md` | 仓库其余部分、vendor、harness、档案、记忆 |
 
-## 5. 防作弊（reward hacking）清单
+实现：用 **Bubblewrap**（`bwrap`）以只读方式挂载仓库，再把上面四个路径以可写方式挂载（思路借自 Atrex 的 light-sandbox）。网络照常（agent 要连模型 API），GPU 设备透传。和 v1 的"独立低权限用户"相比：不需要改文件属主；agent 与你是同一用户，**ncu 权限自然一致**。
+事后检测仍保留：`guard` 比对 harness 文件哈希、检查 diff 只落在允许路径。
 
-| 作弊/误测方式 | 防御（落在 harness 哪一层） |
-|---|---|
-| 缓存上次输出/复用输出 buffer | check/bench 每次新随机输入；调用前输出 buffer 预填 NaN |
-| 只对公布 shape 正确 | `correctness_shapes` 是性能 shape 的超集，含边界与非 2 的幂 |
-| 计时没同步 | 统一用 CUDA event + 同步，计时代码在只读 harness 里 |
-| 依赖 L2 热数据 | 计时前刷 L2（若平台口径不刷，则按平台口径并在 docs 注明） |
-| 偷用 torch/cuBLAS/Thrust/排序 | `lint`（源码）+ `profile`（实际 kernel 列表） |
-| 降精度 | 公布的 atol/rtol + 报告最大误差；批不变性题加**逐位一致**检查 |
-| 改判卷脚本 | 只读 + 独立用户 + `guard` 哈希清单 |
-| 针对评测器的投机 | 一律视为违规；复核时对代码负责的是我们 |
+**agent 不能自己宣布成功**：agent 可以随便跑 lint/check/bench/profile 自测，但"保留还是回滚"由驱动在沙箱外重新跑 hardened check + ABBA 决定（KernelArc："agent 只管提代码，绝不自判成绩"）。
 
-## 6. 并行与 GPU 争用
+---
 
-- 单 GPU 上多个 agent 并行 bench 会互相污染计时。设计：**bench 通过文件锁互斥**；编译、思考、写代码可以并行，只有测量串行。
-- 多 GPU 时：一题绑定一张卡（`CUDA_VISIBLE_DEVICES`），仍保留锁以防误用。
-- 每题一个 `git worktree` + 一个 tmux 窗口，互不覆盖文件。
-- 订阅额度是另一个瓶颈：Claude 与 Codex 分题或分角色（一个写、一个审/校对）以分摊额度。
+## 5. 一轮的数据流
 
-## 7. Submission gate（唯一的平台出口）
+```
+驱动：选题、选父版本（默认当前最优；平台期则从档案挑分支）、生成本轮指令
+  │
+  ▼  启动 agent 会话（bwrap，全新上下文）
+agent：读 SKILL / notes / wins_traps / 档案摘要 / profile 摘要
+     → 写一个假设 → 改 solution（一处改动）→ 自测 lint/check/bench
+     → 写 round_report.md（假设、改了什么、自测结果、想记录的结论）→ 退出
+  │
+  ▼  驱动（沙箱外）
+guard（路径 + 哈希）→ lint → hardened check → ABBA vs 当前最优
+  ├─ 赢：git commit、入档案、更新最优、round_report 中的结论写入 wins
+  ├─ 输/持平但正确：入档案（作为可能的垫脚石）、结论写入 traps、回滚工作区
+  └─ 不正确/违规：不入档案、记 invalid、回滚
+  │
+  ▼  results.tsv 追加一行；计数无提升轮数 → 决定下一轮是否换道
+```
 
-1. `pack` 生成单文件 → `submissions/<problem>/<时间>_<哈希>/`，附本地 lint/check/bench 报告。
-2. **人**（或在明确授权下用浏览器）把文件粘进平台编辑器 → Run → 必要时 Submit。
-3. 平台结果（状态、报错行号、各用例耗时若可见）记入同目录 `platform_result.md`。
-4. 因同时只有 1 个评测任务，提交是**排队资源**：按"预期增益/次"排优先级，不要用 Run 做调试循环。
+---
 
-赛日（北京时间 11/29 10:00–18:00，即美国中部时间 11/28 20:00–11/29 04:00）：
-- 开赛前的提交不计入正式成绩，所以候选解要**开赛后立即重新提交**。
-- 同分比"首次达到该总分的服务器接收时间"，所以**每次有提升就尽早提交**，不要攒到最后。
-- 每题取最高有效得分，重复提交无惩罚（规则未写次数上限）。
+## 6. 并行
 
-## 8. agent 角色（先简后繁）
+- 每题一个 `git worktree` + 一个 tmux 窗口 + 一个驱动进程；Claude 与 Codex 分题或交替。
+- 编译、思考、写代码并行；**只有测量串行**（全局 GPU 文件锁，锁等待不计入耗时）。
+- 后期（主循环稳定后）：KernelArc 式按策略拆 agent（同一题开 2–3 个 agent，各自被限定在不同优化方向，共享 wins_traps）；或用 OpenEvolve（`provider: claude_code`）对最优版本做参数变体搜索。
 
-- **v0：单 agent**。一个会话 = 一轮迭代，读规程、跑工具、改一个文件、判定、记录。
-- **v1：加一个独立审稿会话**（可用另一家模型）：只读 diff 和 lint/check 报告，专查"是否违反题面实现约束/是否投机"。目的是 context 隔离，避免自己给自己打分。
-- 不做：自写 agent 框架、RL 训练、复杂多 agent 编排（9 天内收益低）。进化搜索（调 tile/stage/warp 等参数）放在主循环稳定之后。
+---
 
-## 9. 阶段
+## 7. 目录（v2）
 
-| 阶段 | 内容 | 出口标准 |
-|---|---|---|
-| P0 现在 | 报名（审核最多 2 个工作日）；租 Hopper 机；本仓库骨架 | 报名通过、拿到模拟题入口 |
-| P1 | 抄录 5 题题面到 `spec/`，填 `problem.yaml` 与 `reference/`；实现 lint/check/bench/guard | 故意写的作弊/错误 kernel 全被拦下 |
-| P2 | 交互式跑通 1 题完整循环，修规程；平台 Run 校准 | 本地排序与平台反馈一致 |
-| P3 | 无人值守循环，按题并行；每天早上读 `results.tsv` 当教练 | 每题有稳定 ≥1× 的候选解 |
-| P4 赛日 | 预置候选解，开赛后立即提交，持续小步提升 | — |
+```
+ubiquant-kernel-harness/
+├── CLAUDE.md / AGENTS.md            agent 入口
+├── PROGRAM.md                       单轮规程
+├── .claude/skills/jiukun-kernel-optimizer/   改编自 flashinfer-contest skill + autokernel playbook
+├── docs/  ARCHITECTURE.md RESEARCH.md RULES_SUMMARY.md OPEN_QUESTIONS.md knowledge/
+├── vendor/                          第三方原样代码（VENDOR.md 记 commit 与 license）
+├── harness/
+│   ├── platform/   L0 Tensara 适配
+│   ├── lint/ check/                 L1
+│   ├── bench/                       L2
+│   ├── profile/                     L3
+│   ├── archive/ memory/             L4
+│   ├── pack/ guard/                 L5 + 护栏
+│   └── loop/                        驱动、bwrap 沙箱、GPU 锁
+├── problems/<id>/
+│   ├── def.py problem.md            Tensara 格式题目定义（人写，agent 只读）
+│   ├── spec/                        题面原文（gitignore）
+│   ├── solution/ scratch/           agent 可写
+│   ├── notes.md round_report.md     agent 可写
+│   ├── wins_traps.md                驱动写，agent 只读
+│   └── results.tsv                  驱动写
+├── archive/                         血缘档案（sqlite + 源码快照），驱动写
+├── submissions/
+└── infra/
+```
 
-## 10. 不在本仓库范围
+`problem.yaml`（v1）由 `def.py` + `problem.md` 取代；比赛特有、Tensara 格式表达不了的字段（性能用例权重、题面实现约束、标程时间）放进 `def.py` 的类属性。
 
-决赛（线下、单机从零写推理引擎跑 MATH-500）。晋级后另起仓库。
+---
+
+## 8. 实现顺序（今天 11/21；初赛为芝加哥时间 11/28 晚 20:00）
+
+| 顺序 | 内容 | 依赖 | 估计 |
+|---|---|---|---|
+| 1 | 引入 vendor；L0 适配层；拿 Tensara 现成题目（如 `scaled-dot-attention`）跑通 编译→check→bench | 租到 Hopper 机 | 0.5 天 |
+| 2 | 模拟题验证 Tensara 假设（起始代码、报错文字）；五题写 `def.py` | 报名通过 | 每题 1–2 小时 |
+| 3 | L1 加固门 + 故意作弊/错误样例（必须全部被拦） | 1 | 0.5 天 |
+| 4 | L2 九坤口径 + 锁频 + GPU 锁 + ABBA | 1 | 0.5 天 |
+| 5 | L3 profile（KernelAgent ncu + H20 规格） | 1 | 0.5 天 |
+| 6 | 驱动 + bwrap 沙箱 + 档案/记忆 + skill；交互式跑通一题 | 3–5 | 1 天 |
+| 7 | 无人值守并行跑五题；每天早上读日志当教练 | 6 | 持续 |
+| 8 | 赛日：开赛后立即提交各题最好版本，之后有提升就尽早提交 | — | — |
+
+步骤 1–5 不依赖 agent，你手写 kernel 时也能直接用。
+
+---
+
+## 9. 不做
+
+- 自写 agent 循环框架（Claude Code / Codex 已有）。
+- 整体采用 Atrex（约 13 万行，9 天内难以吃透）。
+- RL 训练（KernelZero、CUDA Agent 一类）。
+- 决赛（推理引擎）相关内容。

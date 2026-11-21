@@ -1,18 +1,21 @@
-# loop — 无人值守调度
+# loop — 驱动（沙箱外运行）
 
-## 目的
-agent 的 context 会越用越长、质量下降。解法：**外层脚本每轮启动一个全新 agent 会话**，状态靠 git 和 `results.tsv` 传递。
+**复用**：autokernel `program.md` 的循环骨架；flashinfer-contest skill 的"先查参考、按 shape 分档、每轮归档"纪律。**自写**：驱动脚本、bwrap 封装。
 
-## 两种模式
-- **交互式**（P1–P2）：人和 agent 对话，用来调试 harness、观察 agent 行为、改规程。
-- **无人值守**（P3 起）：外层循环反复以非交互方式启动 Claude Code（`claude -p`）或 Codex（`codex exec`），具体参数以各自 `--help` 为准，装好后再定。
+## 每轮
+1. 选题与父版本（默认当前最优；连续 N 轮无提升 → 从档案挑其他分支，并在指令里强制换算法家族）。
+2. 在 bwrap 沙箱里以非交互模式启动全新 agent 会话（Claude Code `claude -p` 或 Codex `codex exec`，参数以 `--help` 为准）。
+3. 会话结束 → guard → lint → hardened check → ABBA → 提交或回滚 → 写档案、wins_traps、results.tsv。
+4. 额度限流 → 退避；单轮超时 → 杀掉并回滚。
 
-## 外层循环要负责的事
-- 每轮：选题（按"预期增益"或轮转）、设预算、启动会话、等待退出、跑 `guard`。
-- **停止与退避**：连续 N 轮无提升 → 换题或停；订阅额度限流 → 退避等待而不是空转；单轮超时 → 杀掉并回滚。
-- **GPU 争用**：只有 `bench` 持锁，其余并行；一题一个 `git worktree` + tmux 窗口。
-- **权限**：无人值守时 agent 不能停下来问"可以执行吗"，需要预先配置允许的命令集；若用"跳过确认"模式，**必须**同时有独立低权限用户 + 只读目录，否则 agent 可以执行任意命令。
-- **日志**：每轮会话的完整输出落盘到 `logs/`（gitignore），出问题可回放。
+## 沙箱（bwrap）
+- 仓库只读挂载；`problems/<id>/{solution,scratch}/`、`notes.md`、`round_report.md` 可写挂载。
+- 透传 `/dev/nvidia*`；保留网络（agent 要连模型 API）；agent 配置目录（`~/.claude`、`~/.codex`）可写。
+- GPU 锁文件放在共享可写位置。
+- 与"独立低权限用户"方案相比：不改文件属主，ncu 权限与你一致。
 
-## 不做
-不自己实现 agent 循环（工具调用、context 管理、重试）；那是 Claude Code / Codex 已经做好的部分。
+## 并行
+每题一个 git worktree + tmux 窗口 + 驱动进程；只有测量串行（GPU 锁）。
+
+## 交互模式
+前期（调 harness、观察 agent 行为）直接在仓库里交互式启动 agent，不走驱动。

@@ -14,27 +14,26 @@
 
 ```
 problems/<id>/
-├── problem.yaml     人类所有  题目参数（见下）
-├── reference/       人类所有  本地参考实现（只用于评测对照，不是提交物；可用 PyTorch）
+├── def.py           人类所有  Tensara 格式题目定义：继承 Problem，含 reference、generate_test_cases、verify_result、parameters、get_flops
+├── problem.md       人类所有  Tensara 格式参数表（YAML front matter），用于生成与平台一致的起始代码
 ├── spec/            人类所有  题面原文，gitignore，不入库
 ├── solution/        agent 可写  唯一的提交源文件
-├── scratch/         agent 可写  实验草稿，gitignore，不打包
-├── notes.md         agent 可写  事实、有效/无效思路、待人类确认
-└── results.tsv      agent 可写  每轮实验日志（列定义见 PROGRAM.md；由循环创建）
+├── scratch/         agent 可写  草稿与日志，gitignore，不打包
+├── notes.md         agent 可写  事实、人类约束、参考实现、待人类确认
+├── round_report.md  agent 可写  本轮报告，驱动读取后清空
+├── wins_traps.md    驱动写      有效经验 ≤16 条 + 踩坑 ≤16 条，agent 只读
+└── results.tsv      驱动写      每轮记录
 ```
 
-## problem.yaml 字段
+## def.py 里除 Tensara 标准字段外的比赛字段（类属性）
 
 | 字段 | 含义 |
 |---|---|
-| `id`、`title`、`base_score` | 题目标识与基础分 |
-| `spec_status` | `pending`（题面未抄录）/ `captured` |
-| `language` | `cuda_cpp` / `triton` / `cute_dsl`（平台编辑器决定接口） |
-| `entry` | 平台编辑器生成的入口签名，**不得改** |
-| `solution_file` | `solution/` 下的单个源文件名 |
-| `dtypes`、`tolerance` | 各 dtype 与 atol/rtol（以题面为准） |
-| `correctness_shapes` | `check` 用，必须是 `perf_cases` 的超集 |
-| `perf_cases` | 性能用例列表（共 n 个，每个权重 `base_score/n`） |
-| `baseline_ms` | 标程时间（开赛时冻结公布；未知时留空，bench 用 reference 代理并标注） |
-| `constraints` | 题面特有的实现约束（融合方式、禁用项）——数值通过不能豁免 |
-| `extra_checks` | 题目专项检查（如逐位批不变性） |
+| `base_score` | 基础分（1000 / 1500） |
+| `perf_case_names` | 哪些测试用例是性能用例（共 n 个，各占 base_score/n） |
+| `baseline_ms` | 标程各用例耗时（开赛时公布；未知时为空，bench 用 reference 代理并标注） |
+| `extra_shapes` | check 额外覆盖的 shape（边界、非 2 的幂），须 ⊇ 性能用例 |
+| `constraints` | 题面特有的实现约束（融合方式等），数值通过不能豁免 |
+| `extra_checks` | 专项检查名，如 `batch_invariance` |
+
+写法参考 `vendor/tensara-problems-examples/`（引入后）。

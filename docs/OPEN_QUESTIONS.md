@@ -8,7 +8,15 @@
 - [ ] 所有队员已各自提交报名表（11/27 18:00 北京时间截止，审核最多 2 个工作日）
 - [ ] 拿到模拟赛题入口
 
-## 看到模拟题后立刻填（每题 `problems/<id>/problem.yaml`）
+## 拿到模拟题后第一件事：验证"平台基于 Tensara"（决定 L0 底座）
+
+- [ ] 编辑器生成的起始代码是否与 Tensara `starter.ts` 一致（CUDA：`extern "C" void solution(...)` 设备指针 + 尺寸参数；CuTe：`@cute.jit def solution(...: cute.Tensor, ...)`）
+- [ ] 提交一个只含 `std::sort` 的解，报错文字是否为 "Forbidden usage detected: matched forbidden pattern ..."
+- [ ] Triton 解在注释里写 `torch.`，是否报 "You cannot use PyTorch in the code!"
+- [ ] Run 的输出里能否看到各用例耗时
+（以上用 Run 即可，不计成绩。若不一致 → L0 改以 SOL-ExecBench 为底座，见 ARCHITECTURE §3 L0）
+
+## 看到模拟题后立刻填（每题 `problems/<id>/def.py`）
 
 - [ ] 入口签名、语言选项、dtype、shape 集合、性能用例数 n、精度 atol/rtol
 - [ ] 题面里的**实现约束**（融合方式、禁用项）——这些不能被数值通过豁免
@@ -24,7 +32,8 @@
 
 ## 环境
 
-- [x] ncu 可用（用户确认：自有租卡有权限）。待实测：低权限 `agent` 用户是否同样能跑 ncu
+- [x] ncu 可用（用户确认：自有租卡有权限）。v2 改用 bwrap 沙箱，agent 与人同一用户，权限一致；待实测 bwrap 内 ncu 正常
+- [ ] 租卡上能否安装 `bubblewrap`（容器环境可能不允许创建 user namespace；不行则退回"独立用户"方案）
 - [ ] 租哪种 Hopper 机？（H100/H200/H20；是否有 root 以锁频）
 - [ ] 本地 Triton / PyTorch / CUDA 版本，尽量对齐平台镜像（cutlass-dsl 固定 4.3.5；其余未公布）
 - [ ] Claude Code 与 Codex CLI 的订阅额度窗口实际能撑多少轮迭代
