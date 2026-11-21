@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import shutil
 import subprocess
 import time
@@ -133,7 +134,7 @@ def run_agent(agent: str, prompt: str, timeout_s: int, log: Path) -> int:
 
 
 def platform_eval(cfg: ProblemCfg, file: Path, mode: str = "submit") -> dict:
-    cmd = ["python", "-m", "harness.platform_exec", mode, "--contest", cfg.contest, "--problem", cfg.slug,
+    cmd = [sys.executable, "-m", "harness.platform_exec", mode, "--contest", cfg.contest, "--problem", cfg.slug,
            "--lang", cfg.lang, "--file", str(file)]
     if mode == "submit" and cfg.contest.startswith("practice"):
         cmd.append("--no-confirm")  # 练习赛自动提交；正式赛由 platform_exec 要求人工确认
@@ -157,7 +158,7 @@ def run_lab(cfg: ProblemCfg, lab: Path) -> dict:
 
 
 def lint_file(cfg: ProblemCfg) -> dict:
-    p = subprocess.run(["python", "-m", "harness.lint", "--lang", cfg.lang, cfg.solution],
+    p = subprocess.run([sys.executable, "-m", "harness.lint", "--lang", cfg.lang, cfg.solution],
                        cwd=REPO, capture_output=True, text=True)
     return json.loads(p.stdout) if p.stdout.strip() else {"ok": False, "error": p.stderr}
 
