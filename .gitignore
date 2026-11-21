@@ -31,3 +31,7 @@ problems/*/round_report.md
 # 本地 Python
 __pycache__/
 .pytest_cache/
+.venv/
+logs/
+archive/*.jsonl
+problems/*/solution/*.best

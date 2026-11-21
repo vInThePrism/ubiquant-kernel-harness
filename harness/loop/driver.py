@@ -183,6 +183,7 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
     backup = sol.with_suffix(sol.suffix + ".best")
     if sol.exists() and not backup.exists():
         shutil.copy(sol, backup)
+    before = set(changed_paths())  # 只追究本轮 agent 新产生的改动
     report_path = cfg.dir / "round_report.md"
     report_path.unlink(missing_ok=True)
     ts = time.strftime("%Y%m%d-%H%M%S")
@@ -194,9 +195,12 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
     if lab and lab not in ("-", "none") and (REPO / lab).is_file() and lab.startswith(f"problems/{cfg.slug}/scratch/"):
         rec["lab"] = run_lab(cfg, REPO / lab)
 
-    bad = guard_paths(changed_paths(), cfg)
+    bad = guard_paths(sorted(set(changed_paths()) - before), cfg)
     if bad:
-        _git("checkout", "--", *[b for b in bad if (REPO / b).exists()])
+        tracked = set(_git("ls-files").splitlines())
+        to_restore = [b for b in bad if b in tracked]
+        if to_restore:
+            _git("checkout", "--", *to_restore)
         rec.update(decision="invalid", reason=f"guard: {bad}")
     else:
         lr = lint_file(cfg)
@@ -210,7 +214,7 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
 
     if rec["decision"] == "keep":
         shutil.copy(sol, backup)
-        _git("add", cfg.solution, str(cfg.dir / "notes.md"))
+        _git("add", cfg.solution, str(cfg.dir / "notes.md"), str(cfg.dir / "wins_traps.md"))
         _git("commit", "-q", "-m", f"[{cfg.slug}] {rec.get('total_us')} us: {rec.get('hypothesis', '')[:60]}")
         st.best_total_us, st.best_points, st.no_gain_rounds = rec["total_us"], rec.get("points"), 0
     else:
