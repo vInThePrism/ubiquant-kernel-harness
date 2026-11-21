@@ -27,3 +27,7 @@ scratch/
 
 # 每轮临时报告
 problems/*/round_report.md
+
+# 本地 Python
+__pycache__/
+.pytest_cache/

@@ -1,0 +1,88 @@
+"""CLI：python -m harness.platform_exec {login|run|submit|read} ...
+
+输出一行 JSON 到 stdout，并把记录追加到 archive/platform_results.jsonl。
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+import time
+from pathlib import Path
+
+from .executor import (DEFAULT_LOG, DEFAULT_PROFILE, BASE_URL, PlatformError,
+                       PlatformExecutor, append_log, eval_lock)
+
+
+def needs_confirm(contest: str, confirm_flag: bool) -> bool:
+    """非练习赛默认要求人工确认（正式赛自动化尚未获主办方许可）。"""
+    return confirm_flag and not contest.startswith("practice")
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m harness.platform_exec")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_login = sub.add_parser("login", help="打开浏览器，手动用 GitHub 登录一次")
+    p_login.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
+
+    for name in ("run", "submit"):
+        p = sub.add_parser(name)
+        p.add_argument("--contest", required=True)
+        p.add_argument("--problem", required=True, help="题目 slug，如 gemm-relu")
+        p.add_argument("--lang", choices=["cuda", "triton", "cute"], required=True)
+        p.add_argument("--file", type=Path, required=True)
+        p.add_argument("--note", default="", help="写入日志的备注（如变体名）")
+        p.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
+        p.add_argument("--headless", action="store_true")
+        p.add_argument("--timeout", type=float, default=900)
+        p.add_argument("--log", type=Path, default=DEFAULT_LOG)
+        if name == "submit":
+            p.add_argument("--no-confirm", dest="confirm", action="store_false",
+                           help="关闭非练习赛的人工确认（主办方许可前不要用）")
+
+    p_read = sub.add_parser("read", help="读取某个提交详情")
+    p_read.add_argument("submission_id")
+    p_read.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
+    p_read.add_argument("--headless", action="store_true")
+
+    args = ap.parse_args(argv)
+
+    if args.cmd == "login":
+        with PlatformExecutor(args.profile, headless=False) as ex:
+            ex.page.goto(BASE_URL)
+            print("请在打开的浏览器里用 GitHub 登录，完成后回到终端按回车。", file=sys.stderr)
+            input()
+        return 0
+
+    if args.cmd == "read":
+        with PlatformExecutor(args.profile, headless=args.headless) as ex:
+            print(json.dumps(ex.read_submission(args.submission_id), ensure_ascii=False))
+        return 0
+
+    code = args.file.read_text(encoding="utf-8")
+    if args.cmd == "submit" and needs_confirm(args.contest, args.confirm):
+        ans = input(f"[确认] 向正式比赛 {args.contest}/{args.problem} 提交 {args.file}？(y/N) ")
+        if ans.strip().lower() != "y":
+            print(json.dumps({"status": "CANCELLED"}))
+            return 1
+
+    record = {"ts": time.time(), "cmd": args.cmd, "contest": args.contest, "problem": args.problem,
+              "lang": args.lang, "file": str(args.file), "note": args.note,
+              "code_sha256": hashlib.sha256(code.encode()).hexdigest()[:16]}
+    try:
+        with eval_lock():
+            with PlatformExecutor(args.profile, headless=args.headless) as ex:
+                fn = ex.run if args.cmd == "run" else ex.submit
+                res = fn(args.contest, args.problem, args.lang, code, timeout_s=args.timeout)
+    except PlatformError as e:
+        res = {"status": "HARNESS_ERROR", "error": str(e)}
+    record.update(res)
+    append_log(record, args.log)
+    print(json.dumps(record, ensure_ascii=False))
+    return 0 if res.get("status") in ("ACCEPTED", "PASSED") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -22,3 +22,13 @@
 - 退出码：`0` 通过；`1` 被测对象不合格；`2` harness 自身错误（区分基础设施故障与 kernel 失败）。
 - 题目参数只从 `problems/<id>/def.py` 读取，不接受命令行覆盖精度或 shape。
 - 每次调用使用新随机种子并写入输出，便于复现。
+
+## B 轨（平台，无 ncu）组件 —— 已实现
+
+| 目录 | 作用 | 用法 |
+|---|---|---|
+| `platform_exec/` | Playwright 驱动官方平台 Run/Submit，解析结果，写 `archive/platform_results.jsonl` | `python -m harness.platform_exec run|submit|read|login` |
+| `runlab/` | Run 实验室模板（CUDA / Triton）与 `LAB` 输出解析 | 见 `runlab/README.md` |
+| `sol/` | 解析 SOL：每用例 bound、%SOL、分数上限 | `python -m harness.sol --problem gemm-relu ...` |
+
+测试：`python -m pytest -q tests`（纯 CPU）。

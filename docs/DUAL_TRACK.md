@@ -115,9 +115,9 @@ Run 只用 8×8 的 sample 检查正确性，但 `solution()` 是我们的代码
 
 | 顺序 | 内容 | 轨 |
 |---|---|---|
-| 1 | 平台执行器（Playwright：Run/Submit/读结果）+ 结果入档案 | B |
-| 2 | Run 实验室模板（CUDA / Triton 各一份：多变体计时、clock64 分段、编译属性打印） | B |
-| 3 | 解析 SOL 计算器（按题输入 FLOPs/字节公式 + H20 规格） | B |
+| 1 | ✅ 平台执行器（Playwright：Run/Submit/读结果）+ 结果入 `archive/platform_results.jsonl`（`harness/platform_exec/`；未在真实平台端到端跑过） | B |
+| 2 | ✅ Run 实验室模板（`harness/runlab/`：CUDA / Triton 各一份，多变体计时、编译属性打印、LAB 输出解析；clock64 分段计时待按题添加） | B |
+| 3 | ✅ 解析 SOL 计算器（`harness/sol/`；已登记 gelu、hard-sigmoid、gemm-relu；峰值算力为暂定值） | B |
 | 4 | 本地 Tensara engine + 九坤口径（`ARCHITECTURE.md` 步骤 1–5） | A |
 | 5 | 统一评测器接口 + 名额调度器 + racing | 共用 |
 | 6 | agent 规程增加"选后端"一步 | 共用 |
