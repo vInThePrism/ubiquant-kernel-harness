@@ -5,7 +5,9 @@
 
 ---
 
-## 0. 最重要的发现：比赛平台高度疑似基于 Tensara
+## 0. 最重要的发现：比赛平台基于 Tensara（2026-11-21 已在官方平台确认）
+
+确认依据：练习赛 GELU 的题面、测试尺寸、起始代码与 tensara/problems 的 `gelu` 完全一致；Run 输出含 stdout。详见 `docs/DUAL_TRACK.md §0`。
 
 Tensara（github.com/tensara/tensara，GPL-3.0）是一个开源的 GPU 算子刷题平台。它和九坤赛制的吻合点：
 

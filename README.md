@@ -35,4 +35,5 @@ Claude Code / Codex CLI 是现成的 agent（模型 + 循环 + 工具）。本�
 
 1. `docs/RESEARCH.md`：调研了哪些代码和论文，复用什么（含"平台疑似基于 Tensara"的证据）
 2. `docs/ARCHITECTURE.md`：v2 架构，每层的概念、机制、复用来源，以及实现顺序
-3. `docs/OPEN_QUESTIONS.md`：拿到模拟题后要先验证的事
+3. `docs/DUAL_TRACK.md`：有 ncu 的本地轨 + 无 ncu 的平台轨（含平台实测事实）
+4. `docs/OPEN_QUESTIONS.md`：拿到模拟题后要先验证的事

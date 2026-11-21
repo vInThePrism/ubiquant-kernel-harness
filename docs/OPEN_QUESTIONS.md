@@ -10,10 +10,10 @@
 
 ## 拿到模拟题后第一件事：验证"平台基于 Tensara"（决定 L0 底座）
 
-- [ ] 编辑器生成的起始代码是否与 Tensara `starter.ts` 一致（CUDA：`extern "C" void solution(...)` 设备指针 + 尺寸参数；CuTe：`@cute.jit def solution(...: cute.Tensor, ...)`）
+- [x] 编辑器生成的起始代码与 Tensara `starter.ts` 一致（练习赛 GELU 已确认）（CUDA：`extern "C" void solution(...)` 设备指针 + 尺寸参数；CuTe：`@cute.jit def solution(...: cute.Tensor, ...)`）
 - [ ] 提交一个只含 `std::sort` 的解，报错文字是否为 "Forbidden usage detected: matched forbidden pattern ..."
 - [ ] Triton 解在注释里写 `torch.`，是否报 "You cannot use PyTorch in the code!"
-- [ ] Run 的输出里能否看到各用例耗时
+- [x] Run 只跑 sample，但显示 stdout（含 device printf）；Submit 详情页给出各用例耗时
 （以上用 Run 即可，不计成绩。若不一致 → L0 改以 SOL-ExecBench 为底座，见 ARCHITECTURE §3 L0）
 
 ## 看到模拟题后立刻填（每题 `problems/<id>/def.py`）
@@ -27,7 +27,10 @@
 
 ## 需要问主办方（hackathon@ubiquant.com）
 
-- [ ] 用浏览器自动化点击 Run/Submit 是否允许？（FAQ 只说"仅支持页面提交"。在得到明确答复前，Submit 一律由人点击）
+- [ ] 正式赛计分：练习赛页面写的是"base × min(1.5, T_std / 总 GPU 时间)"（总时间之比），赛制文档写的是逐用例比值之和。正式赛用哪个？
+- [ ] 在 Run 的 solution() 里自行分配真实尺寸缓冲区、计时并 printf（用作性能测量）是否允许？
+
+- [ ] 用浏览器自动化点击 Run/Submit 是否允许？（FAQ 只说"仅支持页面提交"。练习赛可用；正式赛在得到答复前，Submit 由人点击）
 - [ ] 平台 Run 的输出里能否看到各用例耗时/误差
 
 ## 环境
