@@ -3,11 +3,10 @@
 # 平台对 Python 系提交的硬约束（Tensara 源码逐字检查，注释和字符串也算）：
 #   源码任何位置都不能出现 "torch" 加点号或 "import" 加空格加 "torch"。
 #   因此本文件不导入那个库，也不在注释里写出它的模块名。
-#   张量由平台传入（是该库的张量对象）；我们只用张量自身的方法（new_empty、item、numel、stride）。
+#   张量由平台传入；本模板不调用任何张量方法，只把它们传给 Triton kernel。
 #
-# 计时：triton.testing.do_bench（triton 自带，内部会清 L2、做预热、返回分位数）。
-#   注意：do_bench 内部会用到那个库的 CUDA event。我们的源码里不出现它，能通过静态检查；
-#   但这属于"计时工具借用框架"，只放在 Run 实验文件里，正式 Submit 的文件里不能有。
+# 不计时：Python 系解禁止使用 PyTorch 操作，而 Triton 的计时工具和张量分配都依赖它。
+#   本模板只打印编译属性（寄存器、溢出、共享内存）；性能测量用 cuda_lab.cu。
 #
 # 输出格式与 CUDA 版一致（harness/runlab/parse.py 解析）：
 #   LAB_ATTR variant=<v> regs=<n> spills=<n> smem=<n> num_warps=<n> num_stages=<n>
@@ -73,65 +72,20 @@ VARIANTS = [
 PRODUCTION = 1
 
 
-@triton.jit
-def fill_kernel(P, n, seed, BLOCK: tl.constexpr):
-    offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-    r = tl.rand(seed, offs) * 2.0 - 1.0
-    tl.store(P + offs, r, mask=offs < n)
-
-
-@triton.jit
-def maxabsdiff_kernel(X, Y, n, Out, BLOCK: tl.constexpr):
-    offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
-    m = offs < n
-    d = tl.abs(tl.load(X + offs, mask=m, other=0.0) - tl.load(Y + offs, mask=m, other=0.0))
-    d = tl.where(d == d, d, 3.0e38)  # NaN → 极大
-    tl.atomic_max(Out, tl.max(d, axis=0))
-
-
-def _fill(t, seed):
-    n = t.numel()
-    fill_kernel[(triton.cdiv(n, 1024),)](t, n, seed, BLOCK=1024)
-
-
-def _maxabsdiff(x, y, scratch):
-    scratch.zero_()
-    n = x.numel()
-    maxabsdiff_kernel[(triton.cdiv(n, 1024),)](x, y, n, scratch, BLOCK=1024)
-    return scratch.item()
-
-
-def run_lab(like):
-    """like：平台传入的任意一个 fp32 张量，只用来 new_empty 分配同设备同 dtype 的缓冲区。"""
+def run_lab(A, W, b, C, Bsz, N, M):
+    """只在平台传入的 sample 张量上编译并运行每个变体，打印编译属性。
+    不分配内存、不计时、不调用任何框架张量方法（赛规禁止 Python 解使用 PyTorch 操作）。
+    性能测量请用 cuda_lab.cu（CUDA C++ 可自行 cudaMalloc + cudaEvent 计时）。"""
     t0 = time.time()
-    printed_attr = set()
-    scratch = like.new_empty((1,))
-    for sname, Bsz, N, M in SHAPES:
-        A = like.new_empty((Bsz, N)); W = like.new_empty((M, N)); b = like.new_empty((M,))
-        C = like.new_empty((Bsz, M)); Cref = like.new_empty((Bsz, M))
-        _fill(A, 1); _fill(W, 2); _fill(b, 3)
-        launch(VARIANTS[0][1], A, W, b, Cref, Bsz, N, M)
-        for vname, cfg in VARIANTS:
-            if time.time() - t0 > BUDGET_S:
-                print(f"LAB_SKIP variant={vname} shape={sname} reason=budget", flush=True)
-                continue
-            try:
-                C.fill_(float("nan"))
-                k = launch(cfg, A, W, b, C, Bsz, N, M)
-                err = _maxabsdiff(C, Cref, scratch)
-                if vname not in printed_attr:
-                    printed_attr.add(vname)
-                    print(f"LAB_ATTR variant={vname} regs={getattr(k, 'n_regs', -1)} "
-                          f"spills={getattr(k, 'n_spills', -1)} "
-                          f"smem={getattr(getattr(k, 'metadata', None), 'shared', -1)} "
-                          f"num_warps={cfg['num_warps']} num_stages={cfg['num_stages']}", flush=True)
-                q = triton.testing.do_bench(lambda: launch(cfg, A, W, b, C, Bsz, N, M),
-                                            warmup=10, rep=50, quantiles=[0.5, 0.0, 1.0])
-                med_ms, min_ms = q[0], q[1]
-                print(f"LAB variant={vname} shape={sname} median_us={med_ms * 1000:.3f} "
-                      f"min_us={min_ms * 1000:.3f} reps=-1 max_abs_err={err:.3e}", flush=True)
-            except Exception as e:  # 单个变体失败不影响其余
-                print(f"LAB_ERROR variant={vname} shape={sname} msg={type(e).__name__}:{str(e)[:120]!r}", flush=True)
+    for vname, cfg in VARIANTS:
+        try:
+            k = launch(cfg, A, W, b, C, Bsz, N, M)
+            print(f"LAB_ATTR variant={vname} regs={getattr(k, 'n_regs', -1)} "
+                  f"spills={getattr(k, 'n_spills', -1)} "
+                  f"smem={getattr(getattr(k, 'metadata', None), 'shared', -1)} "
+                  f"num_warps={cfg['num_warps']} num_stages={cfg['num_stages']}", flush=True)
+        except Exception as e:
+            print(f"LAB_ERROR variant={vname} shape=sample msg={type(e).__name__}:{str(e)[:120]!r}", flush=True)
     print(f"LAB_DONE elapsed_s={time.time() - t0:.1f}", flush=True)
 
 
@@ -142,5 +96,5 @@ def solution(A, W, b, C, B, N, M):
     global _lab_done
     if RUNLAB_ENABLE and not _lab_done:
         _lab_done = True
-        run_lab(A)
+        run_lab(A, W, b, C, B, N, M)
     launch(VARIANTS[PRODUCTION][1], A, W, b, C, B, N, M)

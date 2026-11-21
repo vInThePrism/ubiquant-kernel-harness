@@ -5,7 +5,7 @@
 | 文件 | 说明 |
 |---|---|
 | `cuda_lab.cu` | CUDA 模板（示例为 gemm-relu）：变体表 + CUDA event 中位数 + 每次换输入 + 可选冲 L2 + NaN 预填对照误差 + `cudaFuncGetAttributes` / occupancy |
-| `triton_lab.py` | Triton 模板（示例为 gemm-relu）：用 `triton.testing.do_bench` 计时，打印 `n_regs` / `n_spills`；源码不出现被禁的库名（已用 Tensara 静态检查函数测过） |
+| `triton_lab.py`：只打印各变体的编译属性（寄存器、溢出、共享内存），不计时、不分配内存——Python 系解禁止 PyTorch 操作，计时请用 `cuda_lab.cu`。
 | `parse.py` | `parse_lab_stdout(text)` → 记录列表；`lab_table()` → {变体: {尺寸: 中位数 us}} |
 
 用法：改变体 → `python -m harness.platform_exec run ... --file harness/runlab/cuda_lab.cu` → 把返回 JSON 里的 `stdout` 交给 `parse_lab_stdout`。
