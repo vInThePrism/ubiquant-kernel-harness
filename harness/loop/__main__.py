@@ -5,10 +5,12 @@
          local+platform  本地先筛，本地确认变快才提交平台（推荐，有 GPU 时）"""
 import argparse, json
 import fcntl
+from pathlib import Path
 from .driver import baseline, ProblemCfg, load_state, one_round, reflect
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--problem", required=True)
+ap.add_argument("--lang", choices=["cuda", "cute"], help="select sibling .cu or .py solution")
 ap.add_argument("--agent", default="claude", help="逗号分隔则轮流，如 claude,codex")
 ap.add_argument("--reflect-agent", default=None, help="反思轮用的 agent（默认同 --agent 的第一个）")
 ap.add_argument("--rounds", type=int, default=10)
@@ -19,8 +21,14 @@ ap.add_argument("--reflect-every", type=int, default=4, help="每多少轮做一
 ap.add_argument("--timeout", type=int, default=1800, help="单个 agent 会话超时（秒）")
 a = ap.parse_args()
 cfg = ProblemCfg.load(a.problem)
-if cfg.lang not in {"cuda", "cute"} or (a.eval_mode != "platform" and cfg.lang != "cuda"):
-    ap.error("local backend supports CUDA C++; platform supports CUDA C++ and CuTe DSL")
+if a.lang and a.lang != cfg.lang:
+    cfg.lang = a.lang
+    suffix = ".py" if a.lang == "cute" else ".cu"
+    cfg.solution = str(Path(cfg.solution).with_suffix(suffix))
+    if not (cfg.dir.parents[1] / cfg.solution).is_file():
+        ap.error(f"missing seed {cfg.solution}")
+if cfg.lang not in {"cuda", "cute"}:
+    ap.error("supported languages: cuda or cute")
 if a.rounds < 1 or a.timeout < 1:
     ap.error("rounds and timeout must be positive")
 if a.margin is None:

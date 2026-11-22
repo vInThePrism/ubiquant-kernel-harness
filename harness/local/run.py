@@ -23,6 +23,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .cute_backend import CandidateError, load_cute
+
 import torch
 
 REPO = Path(__file__).resolve().parents[2]
@@ -68,11 +70,12 @@ def _ct(a):
     return ctypes.c_size_t(int(a))
 
 
-def call(fn, args):
-    fn(*[_ct(a) for a in args])
+def cuda_backend(src, arch):
+    fn = bind(compile_cuda(src, arch))
+    return lambda args: (fn, [_ct(a) for a in args])
 
 
-def check(fn, spec, seeds=None) -> dict:
+def check(prepare, spec, seeds=None) -> dict:
     if seeds is None:
         seeds = [secrets.randbits(32) for _ in range(2)]
     if not spec.CASES:
@@ -86,10 +89,11 @@ def check(fn, spec, seeds=None) -> dict:
             ins = [a.clone() if isinstance(a, torch.Tensor) and i not in out_idx else None for i, a in enumerate(args)]
             for i in out_idx:
                 args[i].fill_(float("nan") if args[i].is_floating_point() else 0)
+            fn, params = prepare(args)
             exp = spec.reference(args, case)
             if not out_idx or len(out_idx) != len(exp):
                 raise ValueError("output/reference arity mismatch")
-            call(fn, args)
+            fn(*params)
             torch.cuda.synchronize()
             ok, msg = True, ""
             for i, e in zip(out_idx, exp):
@@ -100,7 +104,7 @@ def check(fn, spec, seeds=None) -> dict:
                     ok, msg = False, f"input #{i} modified"
             for i in out_idx:
                 args[i].fill_(float("nan") if args[i].is_floating_point() else 1)
-            call(fn, args)
+            fn(*params)
             torch.cuda.synchronize()
             for i, e in zip(out_idx, exp):
                 if not spec.verify(args[i], e)[0]:
@@ -109,24 +113,26 @@ def check(fn, spec, seeds=None) -> dict:
     return {"ok": all(r["ok"] for r in results), "cases": results}
 
 
-def bench(fn, spec, iters: int = 100, warmup: int = 5) -> dict:
+def bench(prepare, spec, iters: int = 100, warmup: int = 5) -> dict:
     """九坤 FAQ 口径：预热后同 shape 串行 iters 次，每次随机输入，取中位数，各用例求和。"""
     out = []
     for case in spec.CASES:
         g = torch.Generator(device="cuda").manual_seed(7)
         args, out_idx = spec.make_args(case, g)
+        fn, params = prepare(args)
         for _ in range(warmup):
-            call(fn, args)
+            fn(*params)
         torch.cuda.synchronize()
         ts = []
         st, en = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
         for _ in range(iters):
             args, out_idx = spec.make_args(case, g)
+            fn, params = prepare(args)
             torch.cuda.synchronize()
             st.record()
             for i in out_idx:
                 args[i].zero_()
-            call(fn, args)
+            fn(*params)
             en.record()
             en.synchronize()
             ts.append(st.elapsed_time(en) * 1000.0)
@@ -135,13 +141,15 @@ def bench(fn, spec, iters: int = 100, warmup: int = 5) -> dict:
     return {"cases": out, "total_us": sum(c["median_us"] for c in out)}
 
 
-def once(fn, spec) -> None:
+def once(prepare, spec, case_index=None) -> None:
     """每个用例只调用一次（给 ncu 用：ncu 会对每次 kernel 启动做 replay）。"""
-    for case in spec.CASES:
+    cases = spec.CASES if case_index is None else [spec.CASES[case_index]]
+    for case in cases:
         g = torch.Generator(device="cuda").manual_seed(7)
         args, _ = spec.make_args(case, g)
+        fn, params = prepare(args)
         with torch.cuda.nvtx.range("harness_solution"):
-            call(fn, args)
+            fn(*params)
         torch.cuda.synchronize()
 
 
@@ -152,27 +160,39 @@ def main(argv=None):
     ap.add_argument("--problem", required=True)
     ap.add_argument("--file", type=Path, required=True)
     ap.add_argument("--arch", default=os.environ.get("HARNESS_CUDA_ARCH", "sm_90a"), help="平台编译目标未确认；wgmma 需要 sm_90a")
+    ap.add_argument("--lang", choices=["cuda", "cute"], help="default: .cu → cuda, .py → cute")
+    ap.add_argument("--case-index", type=int, help="profile one performance case (once mode, zero-based)")
     ap.add_argument("--iters", type=int, default=100)
     a = ap.parse_args(argv)
     if a.iters < 2:
         ap.error("--iters must be >= 2")
     spec = load_spec(a.problem)
+    lang = a.lang or {".cu": "cuda", ".py": "cute"}.get(a.file.suffix)
+    if not lang:
+        ap.error("specify --lang cuda or cute")
+    if a.case_index is not None and (a.mode != "once" or not 0 <= a.case_index < len(spec.CASES)):
+        ap.error("--case-index requires once mode and a valid zero-based performance case")
     try:
-        fn = bind(compile_cuda(a.file, a.arch))
-    except (OSError, subprocess.SubprocessError) as e:
+        prepare = load_cute(a.file, a.arch) if lang == "cute" else cuda_backend(a.file, a.arch)
+    except (OSError, ImportError, subprocess.SubprocessError) as e:
         print(json.dumps({"status": "DriverError", "reason": str(e)})); return 1
     except (RuntimeError, AttributeError) as e:
-        print(json.dumps({"status": "Compile Error", "msg": str(e)[-3000:]}, ensure_ascii=False)); return 1
-    if a.mode == "once":
-        once(fn, spec); return 0
+        print(json.dumps({"status": "Compile Error", "msg": str(e)[-3000:]})); return 1
     res: dict = {"status": "Accepted"}
-    if a.mode in ("check", "all"):
-        c = check(fn, spec)
-        res["check"] = c
-        if not c["ok"]:
-            res["status"] = "Wrong Answer"
-    if a.mode in ("bench", "all") and res["status"] == "Accepted":
-        res.update(bench(fn, spec, a.iters))
+    try:
+        if a.mode == "once":
+            once(prepare, spec, a.case_index)
+            return 0
+        if a.mode in ("check", "all"):
+            res["check"] = check(prepare, spec)
+            if not res["check"]["ok"]:
+                res["status"] = "Wrong Answer"
+        if a.mode in ("bench", "all") and res["status"] == "Accepted":
+            res.update(bench(prepare, spec, a.iters))
+    except CandidateError as e:
+        res.update(status="Compile Error", msg=str(e)[-3000:])
+    except RuntimeError as e:
+        res.update(status="Runtime Error", msg=str(e)[-3000:])
     print(json.dumps(res, ensure_ascii=False))
     return 0 if res["status"] == "Accepted" else 1
 

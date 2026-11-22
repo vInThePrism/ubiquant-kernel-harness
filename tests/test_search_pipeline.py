@@ -6,6 +6,8 @@ import subprocess
 import sys
 from unittest.mock import patch
 
+import pytest
+
 
 from harness.loop import driver
 from harness.loop.workspace import session
@@ -62,14 +64,15 @@ def test_profile_range_and_missing_sol():
     assert classify({}) == "unknown"
 
 
-def test_loop_cli_accept_reject_resume(tmp_path):
+@pytest.mark.parametrize("lang,suffix,comment", [("cuda", ".cu", "//"), ("cute", ".py", "#")])
+def test_loop_cli_accept_reject_resume(tmp_path, lang, suffix, comment):
     # Real driver, subprocess agent, lint, Git promotion and JSONL. Only GPU workers are fixtures.
     root = Path(__file__).resolve().parents[1]
     for directory in ("harness", "problems/gemm-relu"):
         shutil.copytree(root / directory, tmp_path / directory, ignore=shutil.ignore_patterns("__pycache__"))
     for name in ("AGENTS.md", ".gitignore"):
         shutil.copy(root / name, tmp_path / name)
-    sol = Path("problems/gemm-relu/solution/solution.cu")
+    sol = Path("problems/gemm-relu/solution/solution").with_suffix(suffix)
     pd = sol.parents[1]
     (tmp_path / "harness/local/__main__.py").write_text("""
 import json, sys
@@ -84,7 +87,7 @@ print(json.dumps({'status':'Accepted', 'total_us':t, 'cases':[{'name':'a','media
 from pathlib import Path
 p = Path({str(sol)!r})
 s = p.read_text()
-p.write_text(s + ('// test-slower' if 'test-faster' in s else '// test-faster') + '\\n')
+p.write_text(s + ('{comment} test-slower' if 'test-faster' in s else '{comment} test-faster') + '\\n')
 Path({str(pd / 'round_report.md')!r}).write_text('hypothesis: tile\\nfrom_insight: H0\\npredicted_total_us: 80')
 """)
     (tmp_path / "harness/loop/agents.toml").write_text("[fake]\ncmd = " + json.dumps([sys.executable, str(agent)]))
@@ -97,9 +100,10 @@ Path({str(pd / 'round_report.md')!r}).write_text('hypothesis: tile\\nfrom_insigh
     run("git", "commit", "-qm", "seed")
     for _ in range(2):
         run(sys.executable, "-m", "harness.loop", "--problem", "gemm-relu", "--agent", "fake",
-            "--eval", "local", "--rounds", "1")
+            "--eval", "local", "--lang", lang, "--rounds", "1")
     rows = [json.loads(x) for x in (tmp_path / "archive/rounds.jsonl").read_text().splitlines()]
     assert [r["decision"] for r in rows] == ["keep", "keep", "keep", "lose"]
+    assert all(row["lang"] == lang for row in rows)
     assert rows[1]["samples_us"] == [80, 100, 100, 80]
     assert rows[1]["parent_sha"] == rows[0]["candidate_sha"]
     assert rows[3]["parent_sha"] == rows[1]["candidate_sha"]

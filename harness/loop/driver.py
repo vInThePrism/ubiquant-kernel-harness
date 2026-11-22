@@ -188,7 +188,7 @@ def platform_eval(cfg: ProblemCfg, file: Path, mode: str = "submit") -> dict:
 def local_eval(cfg: ProblemCfg, file: Path) -> dict:
     try:
         p = subprocess.run([sys.executable, "-m", "harness.local", "all", "--problem", cfg.slug,
-                            "--file", str(file)], cwd=REPO, capture_output=True, text=True, timeout=600)
+                            "--file", str(file), "--lang", cfg.lang], cwd=REPO, capture_output=True, text=True, timeout=600)
     except subprocess.TimeoutExpired:
         return {"status": "Timeout", "reason": "local evaluator exceeded 600 seconds"}
     res = _json_tail(p.stdout) or {"status": "DriverError", "reason": p.stderr[-600:]}
@@ -202,14 +202,20 @@ def local_eval(cfg: ProblemCfg, file: Path) -> dict:
     return res
 
 
-def local_profile(cfg: ProblemCfg, file: Path) -> str:
+def local_profile(cfg: ProblemCfg, file: Path, cases: list) -> str:
+    if not cases:
+        return "无本地逐用例计时，无法选择 profile shape"
+    index, case = max(enumerate(cases), key=lambda item: item[1]["median_us"])
+    cmd = [sys.executable, "-m", "harness.profile", "--nvtx-range", "harness_solution", "--",
+           sys.executable, "-m", "harness.local", "once", "--problem", cfg.slug,
+           "--file", str(file), "--lang", cfg.lang, "--case-index", str(index)]
     try:
         with eval_lock(Path.home() / ".kernel-harness-gpu.lock"):
-            p = subprocess.run([sys.executable, "-m", "harness.profile", "--nvtx-range", "harness_solution", "--", sys.executable, "-m", "harness.local", "once",
-                        "--problem", cfg.slug, "--file", str(file)], cwd=REPO, capture_output=True, text=True, timeout=600)
+            p = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=600)
     except subprocess.TimeoutExpired:
         return "profile timeout"
-    return p.stdout.strip() if p.returncode == 0 else f"（profile 失败：{p.stderr.strip()[-300:]}）"
+    summary = p.stdout.strip() if p.returncode == 0 else f"（profile 失败：{p.stderr.strip()[-300:]}）"
+    return f"shape={case['name']} (case {index})\n{summary}"
 
 
 def evaluate(cfg: ProblemCfg, file: Path, mode: str, st: State, margin: float) -> dict:
@@ -241,6 +247,7 @@ def evaluate(cfg: ProblemCfg, file: Path, mode: str, st: State, margin: float) -
     result["backend"] = "platform"
     if mode == "local+platform":
         result["local_total_us"] = local["total_us"]
+        result["local_cases"] = local.get("cases", [])
     # Only spend a second slot on a provisional improvement. Preserve both observations.
     if st.best_total_us and decide(result, st.best_total_us, margin) == "keep":
         repeat = platform_eval(cfg, file)
@@ -264,6 +271,8 @@ def lint_file(cfg: ProblemCfg) -> dict:
 def load_state(cfg: ProblemCfg, mode: str = "platform") -> State:
     st = State()
     for r in load_rounds(ROUNDS_LOG, cfg.slug):
+        if r.get("lang", "cuda") != cfg.lang:
+            continue
         if r.get("mode") != mode or r.get("contest") != cfg.contest:
             continue
         st.recent.append(r)
@@ -293,7 +302,7 @@ def baseline(cfg: ProblemCfg, mode: str, st: State) -> None:
         st.best_points = res.get("points")
         st.best_local_us = res.get("local_total_us")
     sha = hashlib.sha256(sol.read_bytes()).hexdigest()
-    row = {"slug": cfg.slug, "contest": cfg.contest, "mode": mode, "candidate_sha": sha,
+    row = {"slug": cfg.slug, "contest": cfg.contest, "mode": mode, "lang": cfg.lang, "candidate_sha": sha,
            "hypothesis": "measured starting source", "change_class": "baseline",
            "decision": "keep" if st.best_total_us else "invalid",
            **{k: res.get(k) for k in ("status", "backend", "total_us", "local_total_us", "cases", "reason")}}
@@ -303,7 +312,7 @@ def baseline(cfg: ProblemCfg, mode: str, st: State) -> None:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
     profile = cfg.dir / "scratch/profile_best.txt"
     profile.parent.mkdir(exist_ok=True)
-    profile.write_text(local_profile(cfg, sol) if mode != "platform" and st.best_total_us else "无")
+    profile.write_text(local_profile(cfg, sol, res.get("local_cases", res.get("cases")) or []) if mode != "platform" and st.best_total_us else "无")
 
 
 def reflect(cfg: ProblemCfg, agent: str, st: State, timeout_s: int) -> dict:
@@ -331,7 +340,7 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
     report = parse_report(report_path.read_text()) if report_path.exists() else {}
     rec: dict[str, Any] = {"ts": ts, "slug": cfg.slug, "agent": agent, "agent_rc": rc, **report}
 
-    rec.update(mode=eval_mode, contest=cfg.contest, parent_sha=parent_sha,
+    rec.update(mode=eval_mode, lang=cfg.lang, contest=cfg.contest, parent_sha=parent_sha,
                candidate_sha=hashlib.sha256(sol.read_bytes()).hexdigest())
     if rc or not report.get("hypothesis") or not report.get("from_insight"):
         rec.update(decision="invalid", reason=f"agent rc={rc} or incomplete report")
@@ -362,7 +371,7 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
         st.best_local_us = rec.get("local_total_us")
         if eval_mode != "platform":  # 有本地 GPU：给新最优做 ncu 摘要，下一轮/反思轮使用
             (cfg.dir / "scratch").mkdir(exist_ok=True)
-            (cfg.dir / "scratch" / "profile_best.txt").write_text(local_profile(cfg, sol))
+            (cfg.dir / "scratch" / "profile_best.txt").write_text(local_profile(cfg, sol, res.get("local_cases", res.get("cases")) or []))
         update_wins_traps(cfg.dir / "wins_traps.md", rec["decision"], report, rec.get("total_us"))
         paths = [cfg.solution, str(cfg.dir / "notes.md"), str(cfg.dir / "wins_traps.md")]
         _git("add", "--", *paths)

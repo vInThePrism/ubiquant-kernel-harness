@@ -39,6 +39,18 @@ python -m harness.loop --problem gemm-relu --agent codex --eval local --margin 0
 ```
 `--eval local+platform`：本地确认变快才提交平台（平台登录要在有浏览器的机器上做）。
 
+### A 轨 CuTe DSL
+
+在装有 CUDA 版 PyTorch、NVIDIA 驱动及 ncu 的 Hopper 机上，使用与平台匹配的 DSL：
+
+```bash
+python -m pip install nvidia-cutlass-dsl==4.3.5
+python -m harness.local all --problem gemm-relu --file problems/gemm-relu/solution/solution.py
+python -m harness.loop --problem gemm-relu --lang cute --eval local --agent codex --rounds 2
+```
+
+`--lang cute` 选择与配置的 CUDA 种子同目录、同名的 .py；已有 CuTe 配置可直接用。示例是通用 FP32 GEMM+ReLU 种子，仍须通过本机六个 shape 和零数检查。编译与 DLPack 参数绑定在计时区间之外。自动 profile 选择本地中位耗时最长的用例；手动对比其他用例时，在 `harness.local once` 后传 `--case-index 0` 等零基序号。
+
 ## 自进化怎么工作
 - 脚本（零 token）：每轮结果 → `archive/rounds.jsonl`；`digest` 把它压成 ~25 行（最优轨迹、各类改动命中率、各用例涨跌、失败原因、预测偏差）；新最优自动跑 ncu → `scratch/profile_best.txt`。
 - 反思轮（token）：每 `--reflect-every` 轮或停滞时，agent 读摘要 + ncu + 代码，重写 `insights.md`（证据 → 机制 → 排序假设）。
