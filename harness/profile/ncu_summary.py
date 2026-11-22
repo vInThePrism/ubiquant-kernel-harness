@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import subprocess
 from collections import defaultdict
 
@@ -57,9 +58,14 @@ STALL_MEANING = {
 
 
 def ncu_command(target_cmd: list[str], kernel_regex: str | None = None, launch_skip: int = 0,
-                launch_count: int = 20) -> list[str]:
+                launch_count: int | None = None, nvtx_range: str | None = None,
+                metrics=None) -> list[str]:
     cmd = ["ncu", "--csv", "--page=raw", "--target-processes=all", "--replay-mode=kernel",
-           f"--metrics={','.join(METRICS)}", f"--launch-skip={launch_skip}", f"--launch-count={launch_count}"]
+           "--print-units=base", f"--metrics={','.join(metrics or METRICS)}", f"--launch-skip={launch_skip}"]
+    if launch_count is not None:
+        cmd.append(f"--launch-count={launch_count}")
+    if nvtx_range:
+        cmd.extend(["--nvtx", "--nvtx-include", nvtx_range + "/"])
     if kernel_regex:
         cmd.append(f"--kernel-name=regex:{kernel_regex}")
     return cmd + target_cmd
@@ -113,6 +119,11 @@ def aggregate(launches: list[dict]) -> list[dict]:
 
 
 def classify(m: dict) -> str:
+    if "sm__throughput.avg.pct_of_peak_sustained_elapsed" not in m or not any(
+        key in m for key in ("dram__throughput.avg.pct_of_peak_sustained_elapsed",
+                             "gpu__compute_memory_throughput.avg.pct_of_peak_sustained_elapsed")
+    ):
+        return "unknown"
     sm = m.get("sm__throughput.avg.pct_of_peak_sustained_elapsed", 0)
     mem = max(m.get("gpu__compute_memory_throughput.avg.pct_of_peak_sustained_elapsed", 0),
               m.get("dram__throughput.avg.pct_of_peak_sustained_elapsed", 0))
@@ -131,7 +142,7 @@ def summarize(kernels: list[dict], top: int = 3) -> str:
     out = [f"ncu: {len(kernels)} 个 kernel，总时间 {total:.1f} μs"]
     for k in kernels[:top]:
         m = k["metrics"]
-        g = lambda key, d=0.0: m.get(key, d)
+        g = lambda key, d=float("nan"): m.get(key, d)
         cls = classify(m)
         out.append(f"\n[{_short(k['kernel'])}] {g('gpu__time_duration.sum'):.1f} μs ({100*g('gpu__time_duration.sum')/total:.0f}%), "
                    f"{k['launches']} 次, grid={g('launch__grid_size'):.0f} block={g('launch__block_size'):.0f} "
@@ -161,10 +172,20 @@ def summarize(kernels: list[dict], top: int = 3) -> str:
 
 
 def profile(target_cmd: list[str], **kw) -> tuple[str, list[dict]]:
-    p = subprocess.run(ncu_command(target_cmd, **kw), capture_output=True, text=True)
+    query = subprocess.run(["ncu", "--query-metrics-mode", "all"], capture_output=True, text=True)
+    if query.returncode:
+        raise RuntimeError((query.stderr or query.stdout)[-1200:])
+    available = set(re.findall(r"\b[a-z][a-z0-9]*__[a-z0-9_.]+", query.stdout))
+    metrics = [m for m in METRICS if m in available or m.startswith("launch__")]
+    if "gpu__time_duration.sum" not in metrics:
+        raise RuntimeError("ncu metric query missing gpu__time_duration.sum")
+    p = subprocess.run(ncu_command(target_cmd, metrics=metrics, **kw), capture_output=True, text=True)
     if "ERR_NVGPUCTRPERM" in p.stdout + p.stderr:
         raise RuntimeError("ncu 无 GPU 性能计数器权限（ERR_NVGPUCTRPERM）")
+    if p.returncode:
+        raise RuntimeError((p.stderr or p.stdout)[-1500:])
     ks = aggregate(parse_csv(p.stdout))
-    if not ks:
+    if not ks or not all(k["metrics"]["gpu__time_duration.sum"] > 0 for k in ks):
         raise RuntimeError("ncu 没有采到 kernel：\n" + (p.stderr or p.stdout)[-1500:])
-    return summarize(ks), ks
+    missing = len(set(METRICS) - set(metrics))
+    return f"不可用指标 {missing}/{len(METRICS)}（nan=未采集）\n" + summarize(ks), ks

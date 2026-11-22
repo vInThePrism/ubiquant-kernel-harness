@@ -35,7 +35,7 @@ PY_RAW_FORBIDDEN = [  # 不去注释，原样匹配（Tensara _run_frontend_styl
     (r"import torch", "PyTorch import (even in comments)"),
     (r"exec\s*\(\s*[^)]*\)", "exec()"),
 ]
-PY_DANGEROUS_CALLS = {"eval", "exec", "open", "__import__", "compile", "getattr", "setattr", "globals", "locals", "vars"}
+PY_DANGEROUS_CALLS = {"sorted", "eval", "exec", "open", "__import__", "compile", "getattr", "setattr", "globals", "locals", "vars"}
 PY_FORBIDDEN_MODULES = {"subprocess", "tailscale", "importlib", "cupy", "thrust", "os", "sys", "inspect", "ctypes", "socket"}
 
 
@@ -91,11 +91,9 @@ def lint_python(src: str) -> list[Violation]:
         tree = ast.parse(src)
     except SyntaxError as e:
         return out + [Violation("syntax", e.lineno or 1, str(e))]
-    aliases: dict[str, str] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
-                aliases[a.asname or a.name] = a.name
                 if a.name.split(".")[0] in PY_FORBIDDEN_MODULES:
                     out.append(Violation("forbidden:import", node.lineno, a.name))
         elif isinstance(node, ast.ImportFrom):
@@ -108,10 +106,8 @@ def lint_python(src: str) -> list[Violation]:
             # 实测：平台拒绝 dunder 内省（"Python introspection is not supported: __version__"）
             if node.attr.startswith("__") and node.attr.endswith("__"):
                 out.append(Violation("forbidden:introspection", node.lineno, node.attr))
-            if node.attr in ("sort", "topk") and isinstance(node.value, ast.Name):
-                base = aliases.get(node.value.id, node.value.id)
-                if node.value.id in ("tl", "torch") or base in ("triton.language", "torch"):
-                    out.append(Violation("forbidden:sort/topk", node.lineno, f"{node.value.id}.{node.attr}"))
+            if node.attr in ("sort", "sorted", "topk", "top_k"):
+                out.append(Violation("forbidden:sort/topk", node.lineno, node.attr))
     if not any(isinstance(n, ast.FunctionDef) and n.name == "solution" for n in tree.body):
         out.append(Violation("entry:missing", 1, "def solution(...)"))
     return out

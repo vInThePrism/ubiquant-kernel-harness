@@ -2,7 +2,7 @@
 
 九坤投资大模型性能优化挑战赛（初赛：5 道单算子优化题）的 **agent harness**。
 
-> 状态：**架构设计阶段（v2，复用优先）**。仓库里只有设计文档和接口契约，**尚无实现代码，第三方代码也尚未引入**。
+> 状态：CUDA 本地评测、profile 和搜索驱动已实现。GPU 与网页验收、已知限制见 [交叉评审](docs/HARNESS_REVIEW.md)。第三方底座仍在规划中。
 > 私有仓库：赛事规则要求题面、规则文档、demo 不得传播，所以题面原文只放本地 `problems/*/spec/`（已 gitignore）。
 
 ## 它是什么
@@ -34,7 +34,7 @@ python -m harness.loop --problem gemm-relu --agent codex --rounds 10      # 或 
 在 Hopper 机上（需要 nvcc、ncu、torch）：
 ```bash
 python -m harness.local all --problem gemm-relu --file problems/gemm-relu/solution/solution.cu   # 先确认能编译、正确、计时
-python -m harness.profile -- python -m harness.local once --problem gemm-relu --file problems/gemm-relu/solution/solution.cu
+python -m harness.profile --nvtx-range harness_solution -- python -m harness.local once --problem gemm-relu --file problems/gemm-relu/solution/solution.cu
 python -m harness.loop --problem gemm-relu --agent codex --eval local --margin 0.01 --rounds 30
 ```
 `--eval local+platform`：本地确认变快才提交平台（平台登录要在有浏览器的机器上做）。

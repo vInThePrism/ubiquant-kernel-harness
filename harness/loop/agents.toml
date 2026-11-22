@@ -7,8 +7,4 @@ cmd = ["claude", "-p", "{prompt}", "--permission-mode", "acceptEdits",
        "--allowedTools", "Read,Edit,Write,Bash(python -m harness.*),Bash(git diff*),Bash(cat *),Bash(ls *)"]
 
 [codex]
-cmd = ["codex", "exec", "--full-auto", "{prompt}"]
-
-# 示例：任何其他 CLI agent
-[custom]
-cmd = ["bash", "-lc", "echo '{prompt}' > /dev/null"]
+cmd = ["codex", "exec", "--sandbox", "workspace-write", "{prompt}"]

@@ -8,6 +8,8 @@ token 只花在两类 agent 会话上：
 """
 from __future__ import annotations
 
+import hashlib
+import math
 import json
 import shutil
 import subprocess
@@ -18,12 +20,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from harness.platform_exec.executor import eval_lock
+from .workspace import session
 from .digest import digest as make_digest, load_rounds
 
 REPO = Path(__file__).resolve().parents[2]
 ROUNDS_LOG = REPO / "archive" / "rounds.jsonl"
 MAX_WINS, MAX_TRAPS = 16, 16
-REPORT_KEYS = {"hypothesis", "change_class", "lab_file", "from_insight", "predicted_total_us",
+REPORT_KEYS = {"hypothesis", "change_class", "from_insight", "predicted_total_us",
                "conclusion_if_win", "conclusion_if_loss"}
 
 
@@ -52,6 +56,7 @@ class State:
     best_points: float | None = None
     no_gain_rounds: int = 0
     n_rounds: int = 0
+    best_local_us: float | None = None
     recent: list[dict] = field(default_factory=list)
 
 
@@ -68,6 +73,14 @@ def parse_report(text: str) -> dict[str, str]:
     return out
 
 
+def valid_prediction(value) -> bool:
+    try:
+        prediction = float(value)
+        return math.isfinite(prediction) and prediction > 0
+    except (TypeError, ValueError):
+        return False
+
+
 def guard_paths(changed: list[str], cfg: ProblemCfg, allowed: set[str] | None = None) -> list[str]:
     """返回越界改动的路径。"""
     pd = f"problems/{cfg.slug}/"
@@ -79,7 +92,9 @@ def guard_paths(changed: list[str], cfg: ProblemCfg, allowed: set[str] | None = 
 
 def decide(result: dict, best_total_us: float | None, margin: float) -> str:
     """keep / tie / lose / invalid。margin 是相对噪声带。"""
-    if result.get("status") != "Accepted" or not result.get("total_us"):
+    t = result.get("total_us")
+    if (str(result.get("status")).upper() != "ACCEPTED" or type(t) not in (int, float)
+            or not math.isfinite(t) or t <= 0):
         return "invalid"
     if best_total_us is None:
         return "keep"
@@ -102,8 +117,8 @@ def render_prompt(cfg: ProblemCfg, st: State, plateau_n: int, digest_text: str =
             else f"{st.best_total_us:.1f} μs，{st.best_points} 分")
     directive = ""
     if st.no_gain_rounds >= plateau_n:
-        directive = (f"## 强制换路线\n已连续 {st.no_gain_rounds} 轮无提升。本轮必须换一个**不同的算法家族/结构**"
-                     "（例如换精度拆分方式、换 wgmma/TMA 路径、换 persistent 调度），不要继续微调参数。")
+        directive = (f"## 停滞诊断\n已连续 {st.no_gain_rounds} 轮无提升。先从用例对照或 profile 提出可证伪的解释，再决定是否换算法家族"
+                     "（例如换精度拆分方式、换 wgmma/TMA 路径、换 persistent 调度），说明什么结果会推翻假设。")
     return tpl.format(solution=cfg.solution, problem_dir=f"problems/{cfg.slug}", contest=cfg.contest,
                       slug=cfg.slug, lang=cfg.lang, best_line=best, t_std_ms=cfg.t_std_ms or "未知",
                       digest=digest_text, profile=profile_text, directive=directive)
@@ -121,9 +136,9 @@ def update_wins_traps(path: Path, decision: str, report: dict, total_us: float |
     wins = [l for l in wins_part.splitlines() if l.startswith("- ")]
     traps = [l for l in traps_part.splitlines() if l.startswith("- ")]
     if decision == "keep" and report.get("conclusion_if_win"):
-        wins.insert(0, f"- ({total_us:.1f} μs) {report['conclusion_if_win']}")
-    elif decision in ("lose", "tie", "invalid") and report.get("conclusion_if_loss"):
-        traps.insert(0, f"- [{decision}] {report['conclusion_if_loss']}")
+        wins.insert(0, f"- ({total_us:.1f} μs) 待复验：{report['conclusion_if_win']}")
+    elif decision == "lose" and report.get("conclusion_if_loss"):
+        traps.insert(0, f"- [{decision}] 待复验：{report['conclusion_if_loss']}")
     path.write_text("# wins & traps（驱动维护，agent 只读）\n\n## wins\n" + "\n".join(wins[:MAX_WINS])
                     + "\n\n## traps\n" + "\n".join(traps[:MAX_TRAPS]) + "\n")
 
@@ -134,41 +149,53 @@ def _git(*args: str) -> str:
     return subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True, check=True).stdout
 
 
-def changed_paths() -> list[str]:
-    out = _git("status", "--porcelain", "--untracked-files=all")
-    return [l[3:].strip() for l in out.splitlines() if l.strip()]
-
-
-def run_agent(agent: str, prompt: str, timeout_s: int, log: Path) -> int:
+def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCfg, outputs: set[str]) -> int:
     tpl = tomllib.loads((REPO / "harness/loop/agents.toml").read_text())[agent]["cmd"]
     cmd = [c.replace("{prompt}", prompt) for c in tpl]
     log.parent.mkdir(parents=True, exist_ok=True)
-    with log.open("w") as f:
-        try:
-            return subprocess.run(cmd, cwd=REPO, stdout=f, stderr=subprocess.STDOUT, timeout=timeout_s).returncode
-        except subprocess.TimeoutExpired:
-            f.write("\n[driver] agent timeout\n")
-            return 124
+    pd = cfg.dir.relative_to(REPO)
+    inputs = ["AGENTS.md", "CLAUDE.md", cfg.solution, pd / "notes.md", pd / "insights.md",
+              pd / "wins_traps.md", pd / "problem.toml"]
+    for directory in (REPO / "harness", cfg.dir / "spec"):
+        inputs.extend(p.relative_to(REPO) for p in directory.rglob("*")
+                      if p.is_file() and "__pycache__" not in p.parts)
+    archive = REPO / "archive" / "candidates" / cfg.slug
+    inputs.extend(p.relative_to(REPO) for p in sorted(archive.glob("*"))[-8:])
+    return session(REPO, inputs, outputs, cmd, timeout_s, log)
 
 
 def _json_tail(stdout: str) -> dict | None:
-    lines = [l for l in stdout.splitlines() if l.strip().startswith("{")]
-    return json.loads(lines[-1]) if lines else None
+    for line in reversed(stdout.splitlines()):
+        try:
+            result = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(result, dict):
+            return result
+    return None
 
 
 def platform_eval(cfg: ProblemCfg, file: Path, mode: str = "submit") -> dict:
     cmd = [sys.executable, "-m", "harness.platform_exec", mode, "--contest", cfg.contest, "--problem", cfg.slug,
            "--lang", cfg.lang, "--file", str(file)]
-    if mode == "submit" and cfg.contest.startswith("practice"):
-        cmd.append("--no-confirm")  # 练习赛自动提交；正式赛由 platform_exec 要求人工确认
-    p = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True)
-    return _json_tail(p.stdout) or {"status": "DriverError", "stderr": p.stderr[-2000:]}
+    p = subprocess.run(cmd, cwd=REPO, stdout=subprocess.PIPE, text=True)
+    result = _json_tail(p.stdout) or {"status": "DriverError", "reason": f"platform CLI exit {p.returncode}"}
+    if result.get("error"):
+        result["reason"] = result["error"][:600]
+    return result
 
 
 def local_eval(cfg: ProblemCfg, file: Path) -> dict:
-    p = subprocess.run([sys.executable, "-m", "harness.local", "all", "--problem", cfg.slug, "--file", str(file)],
-                       cwd=REPO, capture_output=True, text=True)
-    res = _json_tail(p.stdout) or {"status": "DriverError", "stderr": p.stderr[-2000:]}
+    try:
+        p = subprocess.run([sys.executable, "-m", "harness.local", "all", "--problem", cfg.slug,
+                            "--file", str(file)], cwd=REPO, capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        return {"status": "Timeout", "reason": "local evaluator exceeded 600 seconds"}
+    res = _json_tail(p.stdout) or {"status": "DriverError", "reason": p.stderr[-600:]}
+    if p.returncode and str(res.get("status")).upper() == "ACCEPTED":
+        return {"status": "DriverError", "reason": f"evaluator exited {p.returncode}"}
+    if res.get("msg"):
+        res["reason"] = res["msg"][-600:]
     if res.get("status") == "Wrong Answer":
         bad = [c for c in res.get("check", {}).get("cases", []) if not c["ok"]][:3]
         res["reason"] = "; ".join(f"{c['case']}: {c['msg']}" for c in bad)
@@ -176,22 +203,56 @@ def local_eval(cfg: ProblemCfg, file: Path) -> dict:
 
 
 def local_profile(cfg: ProblemCfg, file: Path) -> str:
-    p = subprocess.run([sys.executable, "-m", "harness.profile", "--", sys.executable, "-m", "harness.local", "once",
-                        "--problem", cfg.slug, "--file", str(file)], cwd=REPO, capture_output=True, text=True)
+    try:
+        with eval_lock(Path.home() / ".kernel-harness-gpu.lock"):
+            p = subprocess.run([sys.executable, "-m", "harness.profile", "--nvtx-range", "harness_solution", "--", sys.executable, "-m", "harness.local", "once",
+                        "--problem", cfg.slug, "--file", str(file)], cwd=REPO, capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        return "profile timeout"
     return p.stdout.strip() if p.returncode == 0 else f"（profile 失败：{p.stderr.strip()[-300:]}）"
 
 
-def evaluate(cfg: ProblemCfg, file: Path, mode: str, best_total_us: float | None, margin: float) -> dict:
-    """mode: local | platform | local+platform（本地先筛，本地赢了才上平台）。"""
-    if mode == "platform":
-        return platform_eval(cfg, file)
-    res = local_eval(cfg, file)
-    res["backend"] = "local"
-    if mode == "local+platform" and decide(res, best_total_us, margin) == "keep":
-        plat = platform_eval(cfg, file)
-        plat["backend"], plat["local_total_us"] = "platform", res.get("total_us")
-        return plat
-    return res
+def evaluate(cfg: ProblemCfg, file: Path, mode: str, st: State, margin: float) -> dict:
+    if mode != "platform":
+        with eval_lock(Path.home() / ".kernel-harness-gpu.lock"):
+            local = local_eval(cfg, file)
+            local["backend"] = "local"
+            if mode == "local" and decide(local, st.best_total_us, margin) == "keep" and st.best_total_us:
+                # B-A-A-B. Each sample runs the trusted checker and all performance cases.
+                parent = REPO / cfg.solution
+                a1 = local_eval(cfg, parent)
+                a2 = local_eval(cfg, parent)
+                b2 = local_eval(cfg, file)
+                samples = [local, a1, a2, b2]
+                if any(decide(x, None, margin) == "invalid" for x in samples):
+                    failure = next(x for x in samples if decide(x, None, margin) == "invalid")
+                    return {"status": "Unconfirmed", "backend": "local",
+                            "reason": f"paired recheck: {failure.get('reason') or failure.get('status')}"}
+                local = max((local, b2), key=lambda x: x["total_us"]).copy()
+                local["backend"] = "local"
+                local["samples_us"] = [x["total_us"] for x in samples]
+                local["paired_reference_us"] = min(a1["total_us"], a2["total_us"])
+            if mode == "local" or decide(local, st.best_local_us, margin) == "invalid":
+                return local
+            gate = decide(local, st.best_local_us, margin)
+            if gate != "keep":
+                return {**local, "screen_decision": gate}
+    result = platform_eval(cfg, file)
+    result["backend"] = "platform"
+    if mode == "local+platform":
+        result["local_total_us"] = local["total_us"]
+    # Only spend a second slot on a provisional improvement. Preserve both observations.
+    if st.best_total_us and decide(result, st.best_total_us, margin) == "keep":
+        repeat = platform_eval(cfg, file)
+        result["submission_ids"] = [result.get("submission_id"), repeat.get("submission_id")]
+        result["samples_us"] = [result.get("total_us"), repeat.get("total_us")]
+        if not repeat.get("submission_id") or not result.get("submission_id") or result["submission_id"] == repeat["submission_id"]:
+            result.update(status="Unconfirmed", reason="missing distinct submission IDs")
+        elif decide(repeat, st.best_total_us, margin) == "invalid":
+            result.update(status="Unconfirmed", reason=str(repeat.get("status")))
+        elif repeat["total_us"] >= result["total_us"]:
+            result.update({k: repeat.get(k) for k in ("total_us", "points", "cases", "url")})
+    return result
 
 
 def lint_file(cfg: ProblemCfg) -> dict:
@@ -200,60 +261,84 @@ def lint_file(cfg: ProblemCfg) -> dict:
     return json.loads(p.stdout) if p.stdout.strip() else {"ok": False, "error": p.stderr}
 
 
-def load_state(cfg: ProblemCfg) -> State:
+def load_state(cfg: ProblemCfg, mode: str = "platform") -> State:
     st = State()
     for r in load_rounds(ROUNDS_LOG, cfg.slug):
+        if r.get("mode") != mode or r.get("contest") != cfg.contest:
+            continue
         st.recent.append(r)
+        if r.get("change_class") == "baseline":
+            continue
         st.n_rounds += 1
         if r["decision"] == "keep":
             st.best_total_us, st.best_points, st.no_gain_rounds = r["total_us"], r.get("points"), 0
+            st.best_local_us = r.get("local_total_us")
         else:
             st.no_gain_rounds += 1
     return st
 
 
+def baseline(cfg: ProblemCfg, mode: str, st: State) -> None:
+    """Measure the actual checked-out parent when starting a search (also after switching GPUs)."""
+    sol = REPO / cfg.solution
+    if not lint_file(cfg)["ok"]:
+        raise SystemExit("baseline failed lint")
+    res = evaluate(cfg, sol, mode, State(), 0)
+    if decide(res, None, 0) == "invalid":
+        if str(res.get("status")).upper().replace(" ", "_") not in {"WRONG_ANSWER", "COMPILE_ERROR"}:
+            raise SystemExit(f"baseline unavailable: {res}")
+        st.best_total_us = st.best_local_us = st.best_points = None
+    else:
+        st.best_total_us = res["total_us"]
+        st.best_points = res.get("points")
+        st.best_local_us = res.get("local_total_us")
+    sha = hashlib.sha256(sol.read_bytes()).hexdigest()
+    row = {"slug": cfg.slug, "contest": cfg.contest, "mode": mode, "candidate_sha": sha,
+           "hypothesis": "measured starting source", "change_class": "baseline",
+           "decision": "keep" if st.best_total_us else "invalid",
+           **{k: res.get(k) for k in ("status", "backend", "total_us", "local_total_us", "cases", "reason")}}
+    st.recent.append(row)
+    ROUNDS_LOG.parent.mkdir(exist_ok=True, parents=True)
+    with ROUNDS_LOG.open("a") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    profile = cfg.dir / "scratch/profile_best.txt"
+    profile.parent.mkdir(exist_ok=True)
+    profile.write_text(local_profile(cfg, sol) if mode != "platform" and st.best_total_us else "无")
+
+
 def reflect(cfg: ProblemCfg, agent: str, st: State, timeout_s: int) -> dict:
-    """反思轮：只允许改 insights.md。"""
-    before = set(changed_paths())
+    ins = f"problems/{cfg.slug}/insights.md"
     prompt = render_reflect_prompt(cfg, st.n_rounds, make_digest(st.recent),
                                    _read(cfg.dir / "scratch" / "profile_best.txt"))
-    ts = time.strftime("%Y%m%d-%H%M%S")
-    rc = run_agent(agent, prompt, timeout_s, REPO / "logs" / f"{cfg.slug}-{ts}-{agent}-reflect.log")
-    ins = f"problems/{cfg.slug}/insights.md"
-    bad = guard_paths(sorted(set(changed_paths()) - before), cfg, allowed={ins})
-    tracked = set(_git("ls-files").splitlines())
-    if bad and [b for b in bad if b in tracked]:
-        _git("checkout", "--", *[b for b in bad if b in tracked])
-    return {"ts": ts, "agent": agent, "rc": rc, "guard": bad, "insights_updated": (REPO / ins).exists()}
+    before = _read(REPO / ins, "")
+    log = REPO / "logs" / f"{cfg.slug}-{time.time_ns()}-{agent}-reflect.log"
+    rc = run_agent(agent, prompt, timeout_s, log, cfg, {ins})
+    return {"agent": agent, "rc": rc, "insights_updated": rc == 0 and before != _read(REPO / ins, "")}
 
 
 def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_n: int,
               timeout_s: int, eval_mode: str = "platform") -> dict:
     sol = REPO / cfg.solution
-    backup = sol.with_suffix(sol.suffix + ".best")
-    if sol.exists() and not backup.exists():
-        shutil.copy(sol, backup)
-    before = set(changed_paths())  # 只追究本轮 agent 新产生的改动
+    parent = sol.read_bytes()
+    parent_sha = hashlib.sha256(parent).hexdigest()
     report_path = cfg.dir / "round_report.md"
     report_path.unlink(missing_ok=True)
-    ts = time.strftime("%Y%m%d-%H%M%S")
+    ts = str(time.time_ns())
     prompt = render_prompt(cfg, st, plateau_n, make_digest(st.recent),
                            _read(cfg.dir / "scratch" / "profile_best.txt"))
-    rc = run_agent(agent, prompt, timeout_s, REPO / "logs" / f"{cfg.slug}-{ts}-{agent}.log")
+    rc = run_agent(agent, prompt, timeout_s, REPO / "logs" / f"{cfg.slug}-{ts}-{agent}.log", cfg,
+                   {cfg.solution, str(report_path.relative_to(REPO)), f"problems/{cfg.slug}/notes.md"})
     report = parse_report(report_path.read_text()) if report_path.exists() else {}
     rec: dict[str, Any] = {"ts": ts, "slug": cfg.slug, "agent": agent, "agent_rc": rc, **report}
 
-    lab = report.get("lab_file", "").strip()
-    if lab and lab not in ("-", "none") and (REPO / lab).is_file() and lab.startswith(f"problems/{cfg.slug}/scratch/"):
-        rec["lab"] = run_lab(cfg, REPO / lab)
-
-    bad = guard_paths(sorted(set(changed_paths()) - before), cfg)
-    if bad:
-        tracked = set(_git("ls-files").splitlines())
-        to_restore = [b for b in bad if b in tracked]
-        if to_restore:
-            _git("checkout", "--", *to_restore)
-        rec.update(decision="invalid", reason=f"guard: {bad}")
+    rec.update(mode=eval_mode, contest=cfg.contest, parent_sha=parent_sha,
+               candidate_sha=hashlib.sha256(sol.read_bytes()).hexdigest())
+    if rc or not report.get("hypothesis") or not report.get("from_insight"):
+        rec.update(decision="invalid", reason=f"agent rc={rc} or incomplete report")
+    elif not valid_prediction(report.get("predicted_total_us")):
+        rec.update(decision="invalid", reason="missing finite positive prediction")
+    elif parent == sol.read_bytes():
+        rec.update(decision="invalid", reason="unchanged candidate")
     else:
         lr = lint_file(cfg)
         if not lr.get("ok"):
@@ -261,26 +346,30 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
         else:
             cand_dir = REPO / "archive" / "candidates" / cfg.slug
             cand_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy(sol, cand_dir / f"{ts}{sol.suffix}")
-            res = evaluate(cfg, sol, eval_mode, st.best_total_us, margin)
+            candidate = cand_dir / f"{ts}{sol.suffix}"
+            shutil.copy(sol, candidate)
+            sol.write_bytes(parent)
+            res = evaluate(cfg, candidate, eval_mode, st, margin)
             rec.update({k: res.get(k) for k in ("status", "total_us", "points", "cases", "url", "backend",
-                                                "local_total_us", "reason")})
-            rec["decision"] = decide(res, st.best_total_us, margin)
+                                                "local_total_us", "submission_ids", "samples_us", "screen_decision", "paired_reference_us", "reason")})
+            rec["decision"] = res.get("screen_decision") or decide(
+                res, res.get("paired_reference_us", st.best_total_us), margin)
             if rec["decision"] == "invalid" and not rec.get("reason"):
                 rec["reason"] = res.get("status")
 
     if rec["decision"] == "keep":
-        shutil.copy(sol, backup)
+        shutil.copyfile(candidate, sol)
+        st.best_local_us = rec.get("local_total_us")
         if eval_mode != "platform":  # 有本地 GPU：给新最优做 ncu 摘要，下一轮/反思轮使用
             (cfg.dir / "scratch").mkdir(exist_ok=True)
             (cfg.dir / "scratch" / "profile_best.txt").write_text(local_profile(cfg, sol))
         update_wins_traps(cfg.dir / "wins_traps.md", rec["decision"], report, rec.get("total_us"))
-        _git("add", cfg.solution, str(cfg.dir / "notes.md"), str(cfg.dir / "wins_traps.md"))
-        _git("commit", "-q", "-m", f"[{cfg.slug}] {rec.get('total_us')} us: {rec.get('hypothesis', '')[:60]}")
+        paths = [cfg.solution, str(cfg.dir / "notes.md"), str(cfg.dir / "wins_traps.md")]
+        _git("add", "--", *paths)
+        _git("commit", "-q", "-m", f"[{cfg.slug}] {rec.get('total_us')} us: {rec.get('hypothesis', '')[:60]}", "--", *paths)
         st.best_total_us, st.best_points, st.no_gain_rounds = rec["total_us"], rec.get("points"), 0
     else:
-        if backup.exists():
-            shutil.copy(backup, sol)
+        sol.write_bytes(parent)
         st.no_gain_rounds += 1
         update_wins_traps(cfg.dir / "wins_traps.md", rec["decision"], report, rec.get("total_us"))
     st.recent.append(rec)
@@ -289,17 +378,3 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
     with ROUNDS_LOG.open("a") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     return rec
-
-
-def run_lab(cfg: ProblemCfg, lab: Path) -> dict:
-    """在平台 Run 实验文件，把 LAB 行解析后写入 scratch/lab_results.md，供下一轮读取。"""
-    from harness.runlab.parse import parse_lab_stdout
-    res = platform_eval(cfg, lab, mode="run")
-    recs = parse_lab_stdout(res.get("stdout", "") or "")
-    out = cfg.dir / "scratch" / "lab_results.md"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("a") as f:
-        f.write(f"\n## {time.strftime('%H:%M:%S')} {lab.name} status={res.get('status')}\n")
-        for r in recs:
-            f.write("- " + " ".join(f"{k}={v}" for k, v in r.items()) + "\n")
-    return {"status": res.get("status"), "n_records": len(recs)}

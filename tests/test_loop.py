@@ -28,7 +28,7 @@ def test_parse_report():
 def test_render_prompt_plateau():
     st = State(best_total_us=2470.0, best_points=709.0, no_gain_rounds=5)
     p = render_prompt(CFG, st, plateau_n=4)
-    assert "强制换路线" in p and "2470.0" in p and "CUDA C++" in p
+    assert "停滞诊断" in p and "2470.0" in p and "CUDA C++" in p
 
 
 def test_wins_traps_cap(tmp_path):

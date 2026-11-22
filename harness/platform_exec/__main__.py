@@ -17,7 +17,7 @@ from .executor import (DEFAULT_LOG, DEFAULT_PROFILE, BASE_URL, PlatformError,
 
 def needs_confirm(contest: str, confirm_flag: bool) -> bool:
     """非练习赛默认要求人工确认（正式赛自动化尚未获主办方许可）。"""
-    return confirm_flag and not contest.startswith("practice")
+    return not contest.startswith("practice-")
 
 
 def main(argv=None) -> int:
@@ -31,17 +31,13 @@ def main(argv=None) -> int:
         p = sub.add_parser(name)
         p.add_argument("--contest", required=True)
         p.add_argument("--problem", required=True, help="题目 slug，如 gemm-relu")
-        p.add_argument("--lang", choices=["cuda", "triton", "cute"], required=True)
+        p.add_argument("--lang", choices=["cuda", "cute"], required=True)
         p.add_argument("--file", type=Path, required=True)
         p.add_argument("--note", default="", help="写入日志的备注（如变体名）")
         p.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
         p.add_argument("--headless", action="store_true")
         p.add_argument("--timeout", type=float, default=900)
         p.add_argument("--log", type=Path, default=DEFAULT_LOG)
-        if name == "submit":
-            p.add_argument("--no-confirm", dest="confirm", action="store_false",
-                           help="关闭非练习赛的人工确认（主办方许可前不要用）")
-
     p_read = sub.add_parser("read", help="读取某个提交详情")
     p_read.add_argument("submission_id")
     p_read.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
@@ -62,8 +58,14 @@ def main(argv=None) -> int:
         return 0
 
     code = args.file.read_text(encoding="utf-8")
-    if args.cmd == "submit" and needs_confirm(args.contest, args.confirm):
-        ans = input(f"[确认] 向正式比赛 {args.contest}/{args.problem} 提交 {args.file}？(y/N) ")
+    from harness.lint.rules import lint
+    validation = lint(code, args.lang)
+    if not validation["ok"]:
+        print(json.dumps({"status": "LINT_ERROR", "violations": validation["violations"]}))
+        return 1
+    if needs_confirm(args.contest, True):
+        print(f"[确认] {args.cmd} {args.contest}/{args.problem} {args.file}？(y/N) ", end="", file=sys.stderr, flush=True)
+        ans = sys.stdin.readline()
         if ans.strip().lower() != "y":
             print(json.dumps({"status": "CANCELLED"}))
             return 1

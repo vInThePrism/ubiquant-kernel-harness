@@ -31,7 +31,18 @@ def digest(rounds: list[dict], last_n: int = 8) -> str:
         t, cls = r.get("total_us"), r.get("change_class") or "unknown"
         if r["decision"] == "invalid":
             fails[(r.get("reason") or r.get("status") or "invalid")[:60]] += 1
-        if t and best:
+        if i >= len(rounds) - last_n:
+            ref = r.get("ts", "seed")
+            lines.append(f"r{i} {ref} {r.get('backend') or '?'} {r['decision']} "
+                         f"{str(r.get('hypothesis') or '')[:100]} | 预测 {r.get('predicted_total_us') or '?'} "
+                         f"实测 {t or '?'} μs | {str(r.get('reason') or '')[:120]}")
+        if r.get("screen_decision"):
+            no_gain += 1
+            continue
+        if r["decision"] == "invalid":
+            no_gain += 1
+            continue
+        if t and best and cls != "baseline":
             cls_stats[cls].append(100.0 * (t - best) / best)
         if t and r.get("predicted_total_us"):
             try:
@@ -54,8 +65,11 @@ def digest(rounds: list[dict], last_n: int = 8) -> str:
     lines.append("最优轨迹（最近 5 次保留）：")
     lines += [f"  r{i} {r['total_us']:.1f} μs  [{r.get('change_class','?')}] {r.get('hypothesis','')[:90]}" for i, r in keeps[-5:]]
     lines.append("各类改动（相对当时最优的耗时变化，负=更快）：")
-    for c, ds in sorted(cls_stats.items(), key=lambda kv: min(kv[1])):
+    for c, ds in sorted(cls_stats.items(), key=lambda kv: min(kv[1]))[:8]:
         lines.append(f"  {c}: 试 {len(ds)} 次，保留 {cls_keep[c]}，最好 {min(ds):+.1f}%，中位 {sorted(ds)[len(ds)//2]:+.1f}%")
+    if best_cases:
+        slowest = sorted(best_cases.items(), key=lambda item: -item[1])[:4]
+        lines.append("父版本主要耗时：" + " ".join(f"{name}={us:.1f}μs" for name, us in slowest))
     if case_moves:
         lines.append("最近几轮各用例相对当时最优的变化：")
         lines += case_moves[-last_n:]

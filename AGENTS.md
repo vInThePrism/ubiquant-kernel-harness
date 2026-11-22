@@ -22,11 +22,11 @@
 | `python -m harness.lint --lang cuda FILE` | 平台等价静态检查 |
 | `python -m harness.sol --problem SLUG --from-json archive/platform_results.jsonl` | 每个用例距 H20 理论极限多远、访存还是计算受限 |
 | `python -m harness.local all --problem SLUG --file F` | （有 GPU 时）本地编译 + 与平台一致的正确性检查 + 九坤口径计时 |
-| `python -m harness.profile -- python -m harness.local once --problem SLUG --file F` | （有 GPU 时）ncu 两阶段摘要：瓶颈类别、SOL%、资源、前 3 个 stall 原因 |
-| `harness/runlab/cuda_lab.cu` | Run 实验室模板：一次 Run 在真 H20 上测多个变体（由驱动运行） |
+| `python -m harness.profile --nvtx-range harness_solution -- python -m harness.local once --problem SLUG --file F` | （有 GPU 时）ncu 两阶段摘要：瓶颈类别、SOL%、资源、前 3 个 stall 原因 |
+| `harness/runlab/cuda_lab.cu` | Run 实验室模板：一次 Run 在真 H20 上测多个变体（主办方许可待确认，搜索循环不执行） |
 
 ## 怎么想（第一性原理）
-1. 先用 `harness.sol` 判断每个用例是访存受限还是计算受限，以及离极限多远。已接近带宽墙的不要再抠。
+1. 结合题目与实测，用 `harness.sol` 估计每个用例是访存受限还是计算受限，以及离极限多远。暂定 tensor 峰值不能用于停止搜索。
 2. 读 `insights.md`（反思轮写的"证据 → 机制 → 排序假设"）和 `wins_traps.md`。编码轮从 insights 里选一条假设实现，并给出预测耗时；预测与实测的偏差会被统计，用来校正你对瓶颈的判断。
 3. 能借鉴成熟实现的结构（DeepGEMM、FlashAttention-3、CUTLASS 的 Hopper 设计思路）就借鉴，但代码必须自包含。
 4. 改动优先级：算法/精度方案 > 数据搬运（TMA、向量化、复用）> tensor core 路径（wgmma）> 流水线深度/tile > 启动参数。

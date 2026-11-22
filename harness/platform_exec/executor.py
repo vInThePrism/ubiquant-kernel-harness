@@ -212,6 +212,11 @@ class PlatformExecutor:
                 break
             time.sleep(5)
             self.page.reload(wait_until="domcontentloaded")
+        # The newest row may still belong to a previous job; only credit the displayed source.
+        shown = text.partition("Submitted code")[2].strip()
+        shown = shown.removeprefix("Copy code").strip()
+        if res.get("status") == "ACCEPTED" and shown != code.strip():
+            raise PlatformError("提交详情源码与候选不一致或无法读取，结果未计入")
         res.update({"kind": "submit", "contest": contest, "problem": problem, "lang": lang,
                     "submission_id": sub_id, "url": detail_url})
         return res

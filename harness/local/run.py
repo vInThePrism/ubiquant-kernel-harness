@@ -15,6 +15,9 @@ import ctypes
 import hashlib
 import importlib.util
 import json
+import os
+import secrets
+import tempfile
 import statistics
 import subprocess
 import sys
@@ -36,14 +39,18 @@ def load_spec(slug: str):
 
 def compile_cuda(src: Path, arch: str = "sm_90a") -> Path:
     BUILD.mkdir(exist_ok=True)
-    h = hashlib.sha1(src.read_bytes() + arch.encode()).hexdigest()[:12]
+    version = subprocess.check_output(["nvcc", "--version"], timeout=15)
+    flags = ["-std=c++20", "-O3", f"-arch={arch}", "-Xcompiler", "-fPIC", "-shared", "-lineinfo"]
+    h = hashlib.sha256(src.read_bytes() + version + repr(flags).encode()).hexdigest()
     so = BUILD / f"{src.stem}-{h}.so"
     if not so.exists():
-        cmd = ["nvcc", "-std=c++20", "-O3", "--use_fast_math", f"-arch={arch}", "-Xcompiler", "-fPIC",
-               "-shared", "-lineinfo", "-o", str(so), str(src)]
-        p = subprocess.run(cmd, capture_output=True, text=True)
-        if p.returncode != 0:
-            raise RuntimeError("nvcc failed:\n" + p.stderr[-4000:])
+        with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
+            output = Path(tmp) / "kernel.so"
+            p = subprocess.run(["nvcc", *flags, "-o", str(output), str(src)],
+                               capture_output=True, text=True, timeout=300)
+            if p.returncode:
+                raise RuntimeError("nvcc failed:\n" + p.stderr[-4000:])
+            os.replace(output, so)
     return so
 
 
@@ -65,17 +72,23 @@ def call(fn, args):
     fn(*[_ct(a) for a in args])
 
 
-def check(fn, spec, seeds=(0, 1)) -> dict:
+def check(fn, spec, seeds=None) -> dict:
+    if seeds is None:
+        seeds = [secrets.randbits(32) for _ in range(2)]
+    if not spec.CASES:
+        raise ValueError("empty performance case list")
     cases = list(getattr(spec, "CHECK_CASES", [])) + list(spec.CASES)
     results = []
     for case in cases:
         for s in seeds:
-            g = torch.Generator(device="cuda").manual_seed(1000 + s)
+            g = torch.Generator(device="cuda").manual_seed(s)
             args, out_idx = spec.make_args(case, g)
             ins = [a.clone() if isinstance(a, torch.Tensor) and i not in out_idx else None for i, a in enumerate(args)]
             for i in out_idx:
-                args[i].fill_(float("nan"))
+                args[i].fill_(float("nan") if args[i].is_floating_point() else 0)
             exp = spec.reference(args, case)
+            if not out_idx or len(out_idx) != len(exp):
+                raise ValueError("output/reference arity mismatch")
             call(fn, args)
             torch.cuda.synchronize()
             ok, msg = True, ""
@@ -85,7 +98,10 @@ def check(fn, spec, seeds=(0, 1)) -> dict:
             for i, a in enumerate(ins):  # 输入不得被修改
                 if a is not None and not torch.equal(a, args[i]):
                     ok, msg = False, f"input #{i} modified"
-            call(fn, args); torch.cuda.synchronize()  # 重复调用一致
+            for i in out_idx:
+                args[i].fill_(float("nan") if args[i].is_floating_point() else 1)
+            call(fn, args)
+            torch.cuda.synchronize()
             for i, e in zip(out_idx, exp):
                 if not spec.verify(args[i], e)[0]:
                     ok, msg = False, msg or "second call differs"
@@ -99,17 +115,20 @@ def bench(fn, spec, iters: int = 100, warmup: int = 5) -> dict:
     for case in spec.CASES:
         g = torch.Generator(device="cuda").manual_seed(7)
         args, out_idx = spec.make_args(case, g)
-        ins = [i for i, a in enumerate(args) if isinstance(a, torch.Tensor) and i not in out_idx]
         for _ in range(warmup):
             call(fn, args)
         torch.cuda.synchronize()
         ts = []
         st, en = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
         for _ in range(iters):
-            for i in ins:  # 每次换输入（计时区外）
-                args[i].uniform_(-1, 1, generator=g)
+            args, out_idx = spec.make_args(case, g)
             torch.cuda.synchronize()
-            st.record(); call(fn, args); en.record(); en.synchronize()
+            st.record()
+            for i in out_idx:
+                args[i].zero_()
+            call(fn, args)
+            en.record()
+            en.synchronize()
             ts.append(st.elapsed_time(en) * 1000.0)
         q = statistics.quantiles(ts, n=4)
         out.append({"name": spec.case_name(case), "median_us": statistics.median(ts), "iqr_us": q[2] - q[0]})
@@ -121,8 +140,9 @@ def once(fn, spec) -> None:
     for case in spec.CASES:
         g = torch.Generator(device="cuda").manual_seed(7)
         args, _ = spec.make_args(case, g)
-        call(fn, args)
-    torch.cuda.synchronize()
+        with torch.cuda.nvtx.range("harness_solution"):
+            call(fn, args)
+        torch.cuda.synchronize()
 
 
 def main(argv=None):
@@ -131,13 +151,17 @@ def main(argv=None):
     ap.add_argument("mode", choices=["check", "bench", "all", "once"])
     ap.add_argument("--problem", required=True)
     ap.add_argument("--file", type=Path, required=True)
-    ap.add_argument("--arch", default="sm_90a", help="平台编译目标未确认；wgmma 需要 sm_90a")
+    ap.add_argument("--arch", default=os.environ.get("HARNESS_CUDA_ARCH", "sm_90a"), help="平台编译目标未确认；wgmma 需要 sm_90a")
     ap.add_argument("--iters", type=int, default=100)
     a = ap.parse_args(argv)
+    if a.iters < 2:
+        ap.error("--iters must be >= 2")
     spec = load_spec(a.problem)
     try:
         fn = bind(compile_cuda(a.file, a.arch))
-    except RuntimeError as e:
+    except (OSError, subprocess.SubprocessError) as e:
+        print(json.dumps({"status": "DriverError", "reason": str(e)})); return 1
+    except (RuntimeError, AttributeError) as e:
         print(json.dumps({"status": "Compile Error", "msg": str(e)[-3000:]}, ensure_ascii=False)); return 1
     if a.mode == "once":
         once(fn, spec); return 0

@@ -8,6 +8,7 @@ from .ncu_summary import aggregate, parse_csv, profile, summarize
 ap = argparse.ArgumentParser()
 ap.add_argument("--csv", type=Path)
 ap.add_argument("--kernel-regex")
+ap.add_argument("--nvtx-range")
 ap.add_argument("--top", type=int, default=3)
 ap.add_argument("cmd", nargs=argparse.REMAINDER)
 a = ap.parse_args()
@@ -16,8 +17,8 @@ if a.csv:
 elif a.cmd:
     cmd = a.cmd[1:] if a.cmd[0] == "--" else a.cmd
     try:
-        print(profile(cmd, kernel_regex=a.kernel_regex)[0])
-    except RuntimeError as e:
+        print(profile(cmd, kernel_regex=a.kernel_regex, nvtx_range=a.nvtx_range)[0])
+    except (RuntimeError, OSError) as e:
         print(f"[profile error] {e}", file=sys.stderr); sys.exit(2)
 else:
     ap.error("需要 --csv 或被测命令")

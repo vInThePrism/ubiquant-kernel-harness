@@ -125,7 +125,7 @@ class TestParsers(unittest.TestCase):
     def test_confirm_policy(self):
         self.assertFalse(needs_confirm("practice-2026-11-21", True))
         self.assertTrue(needs_confirm("preliminary", True))
-        self.assertFalse(needs_confirm("preliminary", False))
+        self.assertTrue(needs_confirm("preliminary", False))
 
 
 if __name__ == "__main__":
