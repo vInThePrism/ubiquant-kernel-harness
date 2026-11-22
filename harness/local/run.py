@@ -1,0 +1,157 @@
+"""本地评测（A 轨，GPU 机上运行；纯脚本，零 token）。
+
+每题提供 problems/<slug>/local.py：
+  CASES: list[dict]                       性能用例（与平台一致）
+  CHECK_CASES: list[dict]（可选）         额外正确性用例（边界、非 2 的幂）
+  make_args(case, gen) -> (args, out_idx) 按 solution 签名顺序的参数（torch 张量 / int），out_idx 为输出位置
+  reference(args, case) -> list[Tensor]   期望输出（与 out_idx 一一对应）
+  verify(actual, expected) -> (ok, msg)   与平台 verify_result 一致的检查
+  case_name(case) -> str
+本文件只是 harness，torch 在这里可以用（提交的解不含 torch）。
+"""
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import importlib.util
+import json
+import statistics
+import subprocess
+import sys
+from pathlib import Path
+
+import torch
+
+REPO = Path(__file__).resolve().parents[2]
+BUILD = REPO / "build"
+
+
+def load_spec(slug: str):
+    p = REPO / "problems" / slug / "local.py"
+    spec = importlib.util.spec_from_file_location(f"local_{slug}", p)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def compile_cuda(src: Path, arch: str = "sm_90a") -> Path:
+    BUILD.mkdir(exist_ok=True)
+    h = hashlib.sha1(src.read_bytes() + arch.encode()).hexdigest()[:12]
+    so = BUILD / f"{src.stem}-{h}.so"
+    if not so.exists():
+        cmd = ["nvcc", "-std=c++20", "-O3", "--use_fast_math", f"-arch={arch}", "-Xcompiler", "-fPIC",
+               "-shared", "-lineinfo", "-o", str(so), str(src)]
+        p = subprocess.run(cmd, capture_output=True, text=True)
+        if p.returncode != 0:
+            raise RuntimeError("nvcc failed:\n" + p.stderr[-4000:])
+    return so
+
+
+def bind(so: Path):
+    fn = ctypes.CDLL(str(so)).solution
+    fn.restype = None
+    return fn
+
+
+def _ct(a):
+    if isinstance(a, torch.Tensor):
+        return ctypes.c_void_p(a.data_ptr())
+    if isinstance(a, float):
+        return ctypes.c_float(a)
+    return ctypes.c_size_t(int(a))
+
+
+def call(fn, args):
+    fn(*[_ct(a) for a in args])
+
+
+def check(fn, spec, seeds=(0, 1)) -> dict:
+    cases = list(getattr(spec, "CHECK_CASES", [])) + list(spec.CASES)
+    results = []
+    for case in cases:
+        for s in seeds:
+            g = torch.Generator(device="cuda").manual_seed(1000 + s)
+            args, out_idx = spec.make_args(case, g)
+            ins = [a.clone() if isinstance(a, torch.Tensor) and i not in out_idx else None for i, a in enumerate(args)]
+            for i in out_idx:
+                args[i].fill_(float("nan"))
+            exp = spec.reference(args, case)
+            call(fn, args)
+            torch.cuda.synchronize()
+            ok, msg = True, ""
+            for i, e in zip(out_idx, exp):
+                o, m = spec.verify(args[i], e)
+                ok, msg = ok and o, msg or m
+            for i, a in enumerate(ins):  # 输入不得被修改
+                if a is not None and not torch.equal(a, args[i]):
+                    ok, msg = False, f"input #{i} modified"
+            call(fn, args); torch.cuda.synchronize()  # 重复调用一致
+            for i, e in zip(out_idx, exp):
+                if not spec.verify(args[i], e)[0]:
+                    ok, msg = False, msg or "second call differs"
+            results.append({"case": spec.case_name(case), "seed": s, "ok": ok, "msg": msg})
+    return {"ok": all(r["ok"] for r in results), "cases": results}
+
+
+def bench(fn, spec, iters: int = 100, warmup: int = 5) -> dict:
+    """九坤 FAQ 口径：预热后同 shape 串行 iters 次，每次随机输入，取中位数，各用例求和。"""
+    out = []
+    for case in spec.CASES:
+        g = torch.Generator(device="cuda").manual_seed(7)
+        args, out_idx = spec.make_args(case, g)
+        ins = [i for i, a in enumerate(args) if isinstance(a, torch.Tensor) and i not in out_idx]
+        for _ in range(warmup):
+            call(fn, args)
+        torch.cuda.synchronize()
+        ts = []
+        st, en = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        for _ in range(iters):
+            for i in ins:  # 每次换输入（计时区外）
+                args[i].uniform_(-1, 1, generator=g)
+            torch.cuda.synchronize()
+            st.record(); call(fn, args); en.record(); en.synchronize()
+            ts.append(st.elapsed_time(en) * 1000.0)
+        q = statistics.quantiles(ts, n=4)
+        out.append({"name": spec.case_name(case), "median_us": statistics.median(ts), "iqr_us": q[2] - q[0]})
+    return {"cases": out, "total_us": sum(c["median_us"] for c in out)}
+
+
+def once(fn, spec) -> None:
+    """每个用例只调用一次（给 ncu 用：ncu 会对每次 kernel 启动做 replay）。"""
+    for case in spec.CASES:
+        g = torch.Generator(device="cuda").manual_seed(7)
+        args, _ = spec.make_args(case, g)
+        call(fn, args)
+    torch.cuda.synchronize()
+
+
+def main(argv=None):
+    import argparse
+    ap = argparse.ArgumentParser(description="本地编译 + 正确性 + 计时（九坤口径）")
+    ap.add_argument("mode", choices=["check", "bench", "all", "once"])
+    ap.add_argument("--problem", required=True)
+    ap.add_argument("--file", type=Path, required=True)
+    ap.add_argument("--arch", default="sm_90a", help="平台编译目标未确认；wgmma 需要 sm_90a")
+    ap.add_argument("--iters", type=int, default=100)
+    a = ap.parse_args(argv)
+    spec = load_spec(a.problem)
+    try:
+        fn = bind(compile_cuda(a.file, a.arch))
+    except RuntimeError as e:
+        print(json.dumps({"status": "Compile Error", "msg": str(e)[-3000:]}, ensure_ascii=False)); return 1
+    if a.mode == "once":
+        once(fn, spec); return 0
+    res: dict = {"status": "Accepted"}
+    if a.mode in ("check", "all"):
+        c = check(fn, spec)
+        res["check"] = c
+        if not c["ok"]:
+            res["status"] = "Wrong Answer"
+    if a.mode in ("bench", "all") and res["status"] == "Accepted":
+        res.update(bench(fn, spec, a.iters))
+    print(json.dumps(res, ensure_ascii=False))
+    return 0 if res["status"] == "Accepted" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

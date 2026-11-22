@@ -7,8 +7,14 @@
 - 当前最优：{best_line}
 - 标程总时间 T_std：{t_std_ms} ms；计分：base × min(1.5, T_std / 总 GPU 时间)
 
-## 最近几轮（新→旧）
-{recent}
+## 历史摘要（脚本生成）
+{digest}
+
+## 当前最优的 ncu 摘要（脚本生成）
+{profile}
+
+## 分析结论
+读 `{problem_dir}/insights.md`（由反思轮维护）。**本轮从其中"下一步假设"选一条实现**；若有充分理由偏离，在报告里说明。
 
 {directive}
 
@@ -25,6 +31,8 @@
 hypothesis: <一句话：改了什么、为什么会更快、预期提升>
 change_class: <tiling|pipeline|tensor-core|fusion|memory-layout|launch|precision-split|other>
 lab_file: <可选：需要驱动在平台 Run 的实验文件路径>
+from_insight: <选用的假设编号，如 H1；未选则写 none 并说明原因>
+predicted_total_us: <你预测的总时间（μs），只写数字>
 conclusion_if_win: <一句话>
 conclusion_if_loss: <一句话>
 ```

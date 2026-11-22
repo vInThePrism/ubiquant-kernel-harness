@@ -1,4 +1,6 @@
-from harness.loop.driver import ProblemCfg, State, decide, guard_paths, parse_report, render_prompt, update_wins_traps
+from harness.loop.driver import (ProblemCfg, State, decide, guard_paths, parse_report, render_prompt,
+                                 render_reflect_prompt, update_wins_traps)
+from harness.loop.digest import digest
 
 CFG = ProblemCfg(slug="gemm-relu", contest="practice-x", lang="cuda",
                  solution="problems/gemm-relu/solution/solution.cu", base=1000, t_std_ms=1.75299)
@@ -36,3 +38,36 @@ def test_wins_traps_cap(tmp_path):
         update_wins_traps(f, "lose", {"conclusion_if_loss": f"t{i}"}, None)
     t = f.read_text()
     assert t.count("- (") == 16 and t.count("- [lose]") == 16 and "w19" in t and "w3" not in t
+
+
+def test_reflect_guard_only_insights():
+    ins = "problems/gemm-relu/insights.md"
+    assert guard_paths([ins], CFG, allowed={ins}) == []
+    assert guard_paths([ins, CFG.solution], CFG, allowed={ins}) == [CFG.solution]
+
+
+def test_parse_report_prediction():
+    r = parse_report("from_insight: H2\npredicted_total_us: 1900\n")
+    assert r == {"from_insight": "H2", "predicted_total_us": "1900"}
+
+
+def test_digest():
+    rounds = [
+        {"decision": "keep", "total_us": 3000.0, "change_class": "tiling", "hypothesis": "seed",
+         "cases": [{"name": "a", "median_us": 1000.0}, {"name": "b", "median_us": 2000.0}]},
+        {"decision": "lose", "total_us": 3300.0, "change_class": "pipeline", "predicted_total_us": "2700",
+         "cases": [{"name": "a", "median_us": 900.0}, {"name": "b", "median_us": 2400.0}]},
+        {"decision": "invalid", "reason": "lint", "change_class": "tensor-core"},
+        {"decision": "keep", "total_us": 2400.0, "change_class": "tensor-core", "hypothesis": "wgmma"},
+    ]
+    d = digest(rounds)
+    assert "当前最优 2400.0" in d and "pipeline: 试 1 次" in d and "a:-10%" in d and "b:+20%" in d
+    assert "lint×1" in d and "预测偏差" in d and len(d.splitlines()) < 30
+
+
+def test_prompts_render():
+    st = State(best_total_us=2470.0, best_points=709.0, no_gain_rounds=0)
+    p = render_prompt(CFG, st, 4, "DIGEST", "PROFILE")
+    assert "DIGEST" in p and "PROFILE" in p and "predicted_total_us" in p and "insights.md" in p
+    r = render_reflect_prompt(CFG, 8, "DIGEST", "PROFILE")
+    assert "DIGEST" in r and "第 8 轮后" in r and "H1:" in r

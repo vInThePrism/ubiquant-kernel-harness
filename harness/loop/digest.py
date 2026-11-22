@@ -1,0 +1,67 @@
+"""把 archive/rounds.jsonl 压成 ~25 行的历史摘要（纯脚本，零 token），给反思与编码轮使用。"""
+from __future__ import annotations
+
+import json
+from collections import Counter, defaultdict
+from pathlib import Path
+
+
+def load_rounds(path: Path, slug: str) -> list[dict]:
+    if not path.exists():
+        return []
+    return [r for r in (json.loads(l) for l in path.read_text().splitlines() if l.strip()) if r.get("slug") == slug]
+
+
+def _cases(r: dict) -> dict[str, float]:
+    return {c.get("name") or c.get("case"): (c.get("median_us") or c.get("runtime_us"))
+            for c in (r.get("cases") or []) if (c.get("median_us") or c.get("runtime_us"))}
+
+
+def digest(rounds: list[dict], last_n: int = 8) -> str:
+    if not rounds:
+        return "（尚无历史）"
+    lines, best, best_cases = [], None, {}
+    cls_stats: dict[str, list[float]] = defaultdict(list)
+    cls_keep: Counter = Counter()
+    fails: Counter = Counter()
+    pred_err: list[float] = []
+    case_moves: list[str] = []
+    no_gain = 0
+    for i, r in enumerate(rounds):
+        t, cls = r.get("total_us"), r.get("change_class") or "unknown"
+        if r["decision"] == "invalid":
+            fails[(r.get("reason") or r.get("status") or "invalid")[:60]] += 1
+        if t and best:
+            cls_stats[cls].append(100.0 * (t - best) / best)
+        if t and r.get("predicted_total_us"):
+            try:
+                pred_err.append(100.0 * (float(r["predicted_total_us"]) - t) / t)
+            except ValueError:
+                pass
+        if i >= len(rounds) - last_n and t and best_cases:
+            cs = _cases(r)
+            moves = [f"{k}:{100*(v-best_cases[k])/best_cases[k]:+.0f}%" for k, v in cs.items() if k in best_cases]
+            if moves:
+                case_moves.append(f"  r{i} [{r['decision']}] {cls}: " + " ".join(moves))
+        if r["decision"] == "keep":
+            best, best_cases, no_gain = t, _cases(r) or best_cases, 0
+            cls_keep[cls] += 1
+        else:
+            no_gain += 1
+    keeps = [(i, r) for i, r in enumerate(rounds) if r["decision"] == "keep"]
+    lines.append(f"共 {len(rounds)} 轮；保留 {len(keeps)}；当前最优 {best:.1f} μs；已连续 {no_gain} 轮无提升" if best
+                 else f"共 {len(rounds)} 轮；尚无有效成绩")
+    lines.append("最优轨迹（最近 5 次保留）：")
+    lines += [f"  r{i} {r['total_us']:.1f} μs  [{r.get('change_class','?')}] {r.get('hypothesis','')[:90]}" for i, r in keeps[-5:]]
+    lines.append("各类改动（相对当时最优的耗时变化，负=更快）：")
+    for c, ds in sorted(cls_stats.items(), key=lambda kv: min(kv[1])):
+        lines.append(f"  {c}: 试 {len(ds)} 次，保留 {cls_keep[c]}，最好 {min(ds):+.1f}%，中位 {sorted(ds)[len(ds)//2]:+.1f}%")
+    if case_moves:
+        lines.append("最近几轮各用例相对当时最优的变化：")
+        lines += case_moves[-last_n:]
+    if fails:
+        lines.append("失败原因：" + "；".join(f"{k}×{v}" for k, v in fails.most_common(4)))
+    if pred_err:
+        bias = sum(pred_err) / len(pred_err)
+        lines.append(f"预测偏差：{len(pred_err)} 次，平均 {bias:+.0f}%（正=预测比实际慢；负=过于乐观）")
+    return "\n".join(lines)

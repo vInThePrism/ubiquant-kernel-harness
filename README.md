@@ -29,6 +29,21 @@ python -m harness.loop --problem gemm-relu --agent codex --rounds 10      # 或 
 - 练习赛自动提交；正式赛 `platform_exec` 会逐次要求你确认（自动化是否允许尚待主办方答复）。
 - 换模型只改 `harness/loop/agents.toml`；指令只有 `AGENTS.md` 一份。
 
+## A 轨：有 ncu 的 GPU 机（推荐）
+
+在 Hopper 机上（需要 nvcc、ncu、torch）：
+```bash
+python -m harness.local all --problem gemm-relu --file problems/gemm-relu/solution/solution.cu   # 先确认能编译、正确、计时
+python -m harness.profile -- python -m harness.local once --problem gemm-relu --file problems/gemm-relu/solution/solution.cu
+python -m harness.loop --problem gemm-relu --agent codex --eval local --margin 0.01 --rounds 30
+```
+`--eval local+platform`：本地确认变快才提交平台（平台登录要在有浏览器的机器上做）。
+
+## 自进化怎么工作
+- 脚本（零 token）：每轮结果 → `archive/rounds.jsonl`；`digest` 把它压成 ~25 行（最优轨迹、各类改动命中率、各用例涨跌、失败原因、预测偏差）；新最优自动跑 ncu → `scratch/profile_best.txt`。
+- 反思轮（token）：每 `--reflect-every` 轮或停滞时，agent 读摘要 + ncu + 代码，重写 `insights.md`（证据 → 机制 → 排序假设）。
+- 编码轮（token）：从 insights 选一条假设实现，写预测耗时；下一次反思会看到预测偏差。
+
 ## 目录
 
 | 路径 | 内容 | 谁能写 |
