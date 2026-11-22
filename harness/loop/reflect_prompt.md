@@ -11,6 +11,9 @@
 - 当前最优：`{solution}`；失败/持平候选的源码：`archive/candidates/{slug}/`（文件名=轮次时间戳）
 - `{problem_dir}/notes.md`（题目事实与人类给的方向）、`{problem_dir}/wins_traps.md`、旧的 `{problem_dir}/insights.md`
 
+### 逐形状冠军（脚本生成）
+{champions}
+
 ## 要求
 1. 用**数据**解释：哪些改动有效、哪些无效、**为什么**（结合 ncu 指标和代码差异，指出具体机制，例如"stall 主要在 long_scoreboard，说明流水深度不够"）。
 2. 检查过去的预测偏差：如果总是过于乐观，说明对瓶颈的判断有误，要指出错在哪。

@@ -71,3 +71,21 @@ def test_prompts_render():
     assert "DIGEST" in p and "PROFILE" in p and "predicted_total_us" in p and "insights.md" in p
     r = render_reflect_prompt(CFG, 8, "DIGEST", "PROFILE")
     assert "DIGEST" in r and "第 8 轮后" in r and "H1:" in r
+
+
+def test_case_champions():
+    from harness.loop.digest import case_champions, champions_text
+    best = {"decision": "keep", "status": "Accepted", "backend": "local", "ts": "1", "total_us": 300.0,
+            "cases": [{"name": "small", "median_us": 100.0}, {"name": "big", "median_us": 200.0}]}
+    loser = {"decision": "lose", "status": "Accepted", "backend": "local", "ts": "2", "total_us": 330.0,
+             "change_class": "tiling", "hypothesis": "64x64 tiles",
+             "cases": [{"name": "small", "median_us": 70.0}, {"name": "big", "median_us": 260.0}]}
+    other_backend = {"decision": "lose", "status": "Accepted", "backend": "platform", "ts": "3",
+                     "cases": [{"name": "small", "median_us": 10.0}]}
+    wrong = {"decision": "invalid", "status": "Wrong Answer", "backend": "local", "ts": "4",
+             "cases": [{"name": "big", "median_us": 1.0}]}
+    ch = case_champions([best, loser, other_backend, wrong])
+    assert [(c["case"], c["ts"]) for c in ch] == [("small", "2")] and round(ch[0]["gain_pct"]) == 30
+    t = champions_text(ch, ".cu", "gemm-relu")
+    assert "archive/candidates/gemm-relu/2.cu" in t and "small" in t
+    assert "暂无" in champions_text([], ".cu", "x")

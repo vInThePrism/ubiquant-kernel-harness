@@ -30,8 +30,8 @@ def test_prepare_reuses_code_binds_new_buffers(monkeypatch, tmp_path):
         def stride(self):
             return (1,)
 
-    def compile_kernel(entry, *args, options):
-        calls.append((args, options))
+    def compile_kernel(entry, *args, **kwargs):
+        calls.append((args, kwargs))
         return object()
 
     modules["torch"].Tensor = Tensor
@@ -43,9 +43,9 @@ def test_prepare_reuses_code_binds_new_buffers(monkeypatch, tmp_path):
     first, _ = prepare([Tensor(32), 4])
     second, args = prepare([Tensor(64), 4])
     assert second is first and args == [(64, 16), 4]
-    assert prepare([Tensor(68), 4])[1][0] == (68, 4)
+    assert prepare([Tensor(68), 4])[1][0] == (68, 16)   # 与平台一致：始终 assumed_align=16
     prepare([Tensor(64, (8,)), 8])
-    assert len(calls) == 3 and calls[0][1] == "--gpu-arch=sm_90a"
+    assert len(calls) == 2 and calls[0][1] == {}          # 与平台一致：cute.compile 不带选项
 
 
 def test_gemm_seed_on_hopper():

@@ -1,4 +1,8 @@
-"""CuTe DSL host adapter. Cache executable code only; bind fresh buffers for every launch."""
+"""CuTe DSL host adapter. Cache executable code only; bind fresh buffers for every launch.
+
+参数绑定与平台一致（tensara engine/utils.py: cast_to_cute + cute.compile(solution, *parameters)）：
+张量用 from_dlpack(t, assumed_align=16)，标量原样传 Python 值，cute.compile 不带额外选项。
+编译目标由 CuTe DSL 自己按本机 GPU 决定（需要覆盖时用 CuTe DSL 的环境变量，而不是改这里）。"""
 import hashlib
 import importlib.util
 from pathlib import Path
@@ -41,17 +45,15 @@ def load_cute(src, arch):
         params, signature = [], []
         for arg in args:
             if isinstance(arg, torch.Tensor):
-                address = arg.data_ptr()
-                alignment = min(16, address & -address) if address else 1
-                params.append(from_dlpack(arg, assumed_align=alignment))
-                signature.append((arg.device, arg.dtype, tuple(arg.shape), arg.stride(), alignment))
+                params.append(from_dlpack(arg, assumed_align=16))
+                signature.append((arg.device, arg.dtype, tuple(arg.shape), arg.stride()))
             else:
                 params.append(arg)
                 signature.append((type(arg), arg))
         key = tuple(signature)
         if key not in cache:
             try:
-                cache[key] = cute.compile(entry, *params, options=f"--gpu-arch={arch}")
+                cache[key] = cute.compile(entry, *params)
             except Exception as exc:
                 raise CandidateError(str(exc)) from exc
         return cache[key], params

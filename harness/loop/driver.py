@@ -22,7 +22,7 @@ from typing import Any
 
 from harness.platform_exec.executor import eval_lock
 from .workspace import session
-from .digest import digest as make_digest, load_rounds
+from .digest import case_champions, champions_text, digest as make_digest, load_rounds
 
 REPO = Path(__file__).resolve().parents[2]
 ROUNDS_LOG = REPO / "archive" / "rounds.jsonl"
@@ -121,13 +121,15 @@ def render_prompt(cfg: ProblemCfg, st: State, plateau_n: int, digest_text: str =
                      "（例如换精度拆分方式、换 wgmma/TMA 路径、换 persistent 调度），说明什么结果会推翻假设。")
     return tpl.format(solution=cfg.solution, problem_dir=f"problems/{cfg.slug}", contest=cfg.contest,
                       slug=cfg.slug, lang=cfg.lang, best_line=best, t_std_ms=cfg.t_std_ms or "未知",
-                      digest=digest_text, profile=profile_text, directive=directive)
+                      digest=digest_text, profile=profile_text, directive=directive,
+                      champions=champions_text(case_champions(load_rounds(ROUNDS_LOG, cfg.slug)), Path(cfg.solution).suffix, cfg.slug))
 
 
 def render_reflect_prompt(cfg: ProblemCfg, n_rounds: int, digest_text: str, profile_text: str) -> str:
     tpl = (REPO / "harness/loop/reflect_prompt.md").read_text()
+    champs = champions_text(case_champions(load_rounds(ROUNDS_LOG, cfg.slug)), Path(cfg.solution).suffix, cfg.slug)
     return tpl.format(problem_dir=f"problems/{cfg.slug}", slug=cfg.slug, solution=cfg.solution,
-                      digest=digest_text, profile=profile_text, n_rounds=n_rounds)
+                      digest=digest_text, profile=profile_text, n_rounds=n_rounds, champions=champs)
 
 
 def update_wins_traps(path: Path, decision: str, report: dict, total_us: float | None) -> None:
@@ -155,12 +157,17 @@ def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCf
     log.parent.mkdir(parents=True, exist_ok=True)
     pd = cfg.dir.relative_to(REPO)
     inputs = ["AGENTS.md", "CLAUDE.md", cfg.solution, pd / "notes.md", pd / "insights.md",
-              pd / "wins_traps.md", pd / "problem.toml"]
+              pd / "wins_traps.md", pd / "problem.toml", pd / "local.py", pd / "scratch" / "profile_best.txt"]
     for directory in (REPO / "harness", cfg.dir / "spec"):
         inputs.extend(p.relative_to(REPO) for p in directory.rglob("*")
                       if p.is_file() and "__pycache__" not in p.parts)
     archive = REPO / "archive" / "candidates" / cfg.slug
     inputs.extend(p.relative_to(REPO) for p in sorted(archive.glob("*"))[-8:])
+    suffix = Path(cfg.solution).suffix  # 逐形状冠军的源码也要能读到，才能做形状分派合并
+    for c in case_champions(load_rounds(ROUNDS_LOG, cfg.slug)):
+        f = archive / f"{c['ts']}{suffix}"
+        if f.is_file():
+            inputs.append(f.relative_to(REPO))
     return session(REPO, inputs, outputs, cmd, timeout_s, log)
 
 

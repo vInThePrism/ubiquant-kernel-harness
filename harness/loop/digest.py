@@ -79,3 +79,41 @@ def digest(rounds: list[dict], last_n: int = 8) -> str:
         bias = sum(pred_err) / len(pred_err)
         lines.append(f"预测偏差：{len(pred_err)} 次，平均 {bias:+.0f}%（正=预测比实际慢；负=过于乐观）")
     return "\n".join(lines)
+
+
+def case_champions(rounds: list[dict], margin: float = 0.03) -> list[dict]:
+    """逐形状冠军（纯脚本）：每个用例上最快的正确版本，若明显快于当前最优在该用例上的耗时则列出。
+
+    思路来源：CompoundingKernel（保留全部正确版本，慢版本可能是更快版本的祖先）与
+    质量-多样性搜索（MAP-Elites/islands）。在本比赛里最直接的利用方式是"按形状分派"合并：
+    总时间输了、但在某些形状上赢了的候选，是当前最优缺失的局部最优解。
+    只与当前最优同一后端（local/platform）的测量比较，避免混用不同计时口径。
+    """
+    best = None
+    for r in rounds:
+        if r.get("decision") == "keep" and _cases(r):
+            best = r
+    if best is None:
+        return []
+    base, backend = _cases(best), best.get("backend")
+    champs: dict[str, dict] = {}
+    for r in rounds:
+        if r is best or r.get("status") != "Accepted" or r.get("backend") != backend or not r.get("ts"):
+            continue
+        for name, us in _cases(r).items():
+            ref = base.get(name)
+            if ref and us < ref * (1 - margin) and us < champs.get(name, {}).get("us", float("inf")):
+                champs[name] = {"case": name, "us": us, "best_us": ref, "gain_pct": 100.0 * (ref - us) / ref,
+                                "ts": r["ts"], "change_class": r.get("change_class", "?"),
+                                "hypothesis": (r.get("hypothesis") or "")[:80]}
+    return sorted(champs.values(), key=lambda c: -c["gain_pct"])
+
+
+def champions_text(champs: list[dict], suffix: str, slug: str) -> str:
+    if not champs:
+        return "（暂无：没有候选在任何形状上明显快于当前最优）"
+    lines = ["这些候选总时间没赢，但在以下形状上明显更快。可考虑按形状分派合并（不同形状走不同 kernel/配置）："]
+    for c in champs:
+        lines.append(f"- {c['case']}: {c['us']:.1f} μs vs 当前最优 {c['best_us']:.1f} μs（快 {c['gain_pct']:.0f}%）"
+                     f" ← `archive/candidates/{slug}/{c['ts']}{suffix}` [{c['change_class']}] {c['hypothesis']}")
+    return "\n".join(lines)

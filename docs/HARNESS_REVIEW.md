@@ -34,3 +34,15 @@ python -m harness.loop --problem gemm-relu --eval local --agent codex --rounds 2
 1. 第 1–2 天用有计数器权限的 Hopper 执行上述验收，固定工具链和机器，采同源码重复分布。带自己的合法 CUDA 候选各跑一轮 Codex 和 Claude，确认许可、回滚和归档。
 2. 第 3–5 天用当日练习题做小型盲测，同时在租卡与 H20 测三种结构、逐 shape 对齐。记录绝对时间、相对次序和重复提交 ID，按差值分布设门槛，算清一轮消耗的网页名额和分钟数。
 3. 第 6–7 天单账号限时演练。从新题签名、专项 verifier、正确 seed、首次得分，到单机网页确认逐步计时。把能稳定得分的版本先提交，再把名额分配给“预期增加的总分 / 占用分钟”最高的正确候选。正式赛规则、RunLab 和架构未确认项见 OPEN_QUESTIONS.md。
+
+## 二次评审（基线 d08bbb6）
+
+结论：a71c62f / d08bbb6 的方向可行，保留。临时工作副本隔离、B-A-A-B 成组复测（取较慢的 B 对较快的 A）、平台领先候选二次提交、强制要求假设与预测、只 profile 最慢形状，都是对的。本次修改三处：
+
+| 问题 | 修改 |
+|---|---|
+| agent 工作副本缺 `problems/<slug>/local.py`，副本内 `python -m harness.local` 必然失败 | 加入 `local.py` 与 `scratch/profile_best.txt` |
+| CuTe 本地绑定与平台不一致：按地址推算对齐、`cute.compile` 带未经验证的 `--gpu-arch` 选项 | 改为与 tensara `cast_to_cute` 完全相同：`from_dlpack(t, assumed_align=16)`、标量原样、`cute.compile(solution, *params)` 不带选项 |
+| 搜索仍是单父代贪心爬山：总时间输了但在部分形状上赢了的候选被丢弃，而这正是 CompoundingKernel（保留全部正确版本）与 MAP-Elites/islands 所利用的"垫脚石" | 新增**逐形状冠军**（`digest.case_champions`，纯脚本）：每个用例上明显快于当前最优（同一后端口径）的正确候选，连同源码路径注入编码轮与反思轮提示，源码一并拷入工作副本；新增改动类别 `shape-dispatch`。agent 可按形状分派合并，反思轮须解释冠军在该形状上快的机制能否推广 |
+
+仍未解决：多父代调度（从档案中非最优分支出发）；Codex `workspace-write` 沙箱内能否访问 GPU / 运行 nvcc 需在 GPU 机上实测；CuTe 编译目标（sm_90 vs sm_90a）与平台是否一致需实测。

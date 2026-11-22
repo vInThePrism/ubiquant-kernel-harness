@@ -13,6 +13,9 @@
 ## 当前最优的 ncu 摘要（脚本生成）
 {profile}
 
+## 逐形状冠军（脚本生成）
+{champions}
+
 ## 分析结论
 读 `{problem_dir}/insights.md`（由反思轮维护）。**本轮从其中"下一步假设"选一条实现**；首次无 insights 时根据逐形状耗时提出自己的 H0（包括预期受益形状和反证）；若有充分理由偏离，在报告里说明。
 
@@ -27,7 +30,7 @@
 3. 写 `{problem_dir}/round_report.md`，格式：
 ```
 hypothesis: <一句话：改了什么、为什么会更快、预期提升>
-change_class: <tiling|pipeline|tensor-core|fusion|memory-layout|launch|precision-split|other>
+change_class: <tiling|pipeline|tensor-core|fusion|memory-layout|launch|precision-split|shape-dispatch|other>
 from_insight: <选用的假设编号，如 H1；未选则写 none 并说明原因>
 predicted_total_us: <你预测的总时间（μs），只写数字>
 conclusion_if_win: <一句话>
