@@ -75,3 +75,24 @@ python -m harness.loop --problem gemm-relu --lang cute --eval local --agent code
 2. `docs/ARCHITECTURE.md`：v2 架构，每层的概念、机制、复用来源，以及实现顺序
 3. `docs/DUAL_TRACK.md`：有 ncu 的本地轨 + 无 ncu 的平台轨（含平台实测事实）
 4. `docs/OPEN_QUESTIONS.md`：拿到模拟题后要先验证的事
+
+## 从逐用例证据继续搜索
+
+默认每三次提案，驱动尝试从一个逐用例赢家继续修改。如果总时间输了、某个 shape 却领先当前冠军超过 3%，该候选仍有机会成为父代。多个父代先按派生次数、再按赢得的绝对微秒数排序。缺少可验证的候选源码时，从当前冠军出发。每个新候选仍按所有用例的总成绩晋级。本地配对复测使用工作树里的总冠军作对照。用 `--branch-every 0` 可运行单父代对照实验。
+
+```bash
+python -m harness.loop --problem gemm-relu --lang cute --agent codex \
+  --eval local+platform --rounds 12 --branch-every 3 --max-submissions 6
+```
+
+提交预算按本次命令计算，包括 baseline、正式评测及确认。最后一个名额产生的待确认提升不会晋级。每轮记录生成父代、总冠军和候选的 SHA-256。同一次运行中已成功测量的相同源码跳过评测。跨次运行按题目规格、评测代码、模式、语言及可观测的本地设备环境匹配历史。平台没有披露的设备状态仍未知，启动时重新测量当前文件。
+
+`archive/rounds.jsonl` 给出决策与逐用例摘要；其 `evidence` 路径包含各次调用的源码身份和返回结果，包括本地正确性种子、逐 shape 的原始计时以及配对对照。复现数值问题可运行：
+
+```bash
+python -m harness.local check --problem gemm-relu --file problems/gemm-relu/solution/solution.cu --seed 42
+```
+
+这里 42 是示例，实际使用失败记录的 seed 和归档源码。每个种子在相同地址换一批输入再调用一次，两次都检查输出与输入副作用。局部 profile 仍是总冠军最慢 shape 的独立诊断运行。数值检查的覆盖限于已声明用例和输入分布。
+
+设计依据是讲义第 6、14、19、24–28、34 页：由 agent 提出可反驳的机制解释，让脚本选择父代、执行验证、计量与晋级。相关实现参考 [PyTorch KernelAgent](https://pytorch.org/blog/kernelagent-hardware-guided-gpu-kernel-optimization-via-multi-agent-orchestration/)。

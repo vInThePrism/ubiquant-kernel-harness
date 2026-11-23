@@ -14,6 +14,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import importlib.util
+import importlib.metadata
 import json
 import os
 import secrets
@@ -89,26 +90,38 @@ def check(prepare, spec, seeds=None) -> dict:
             ins = [a.clone() if isinstance(a, torch.Tensor) and i not in out_idx else None for i, a in enumerate(args)]
             for i in out_idx:
                 args[i].fill_(float("nan") if args[i].is_floating_point() else 0)
-            fn, params = prepare(args)
-            exp = spec.reference(args, case)
+            # Freeze the oracle before any candidate-controlled preparation or launch.
+            exp = [value.clone() for value in spec.reference(args, case)]
             if not out_idx or len(out_idx) != len(exp):
                 raise ValueError("output/reference arity mismatch")
-            fn(*params)
-            torch.cuda.synchronize()
+            fn, params = prepare(args)
             ok, msg = True, ""
-            for i, e in zip(out_idx, exp):
-                o, m = spec.verify(args[i], e)
-                ok, msg = ok and o, msg or m
-            for i, a in enumerate(ins):  # 输入不得被修改
-                if a is not None and not torch.equal(a, args[i]):
-                    ok, msg = False, f"input #{i} modified"
-            for i in out_idx:
-                args[i].fill_(float("nan") if args[i].is_floating_point() else 1)
-            fn(*params)
-            torch.cuda.synchronize()
-            for i, e in zip(out_idx, exp):
-                if not spec.verify(args[i], e)[0]:
-                    ok, msg = False, msg or "second call differs"
+            for call in range(2):
+                if call:
+                    # Reuse allocations with fresh values to exercise cached execution plans.
+                    fresh, fresh_out = spec.make_args(case, g)
+                    if fresh_out != out_idx:
+                        raise ValueError("unstable output signature")
+                    for i, original in enumerate(ins):
+                        if original is not None:
+                            args[i].copy_(fresh[i])
+                            original.copy_(fresh[i])
+                    for i in out_idx:
+                        args[i].fill_(float("nan") if args[i].is_floating_point() else 1)
+                    exp = [value.clone() for value in spec.reference(args, case)]
+                fn(*params)
+                torch.cuda.synchronize()
+                for i, expected in zip(out_idx, exp):
+                    passed, detail = spec.verify(args[i], expected)
+                    if not passed:
+                        ok, msg = False, f"call {call + 1}, output {i}: {detail}"
+                        break
+                for i, original in enumerate(ins):
+                    if original is not None and not torch.equal(original, args[i]):
+                        ok, msg = False, f"call {call + 1}, input {i} modified"
+                        break
+                if not ok:
+                    break
             results.append({"case": spec.case_name(case), "seed": s, "ok": ok, "msg": msg})
     return {"ok": all(r["ok"] for r in results), "cases": results}
 
@@ -137,7 +150,7 @@ def bench(prepare, spec, iters: int = 100, warmup: int = 5) -> dict:
             en.synchronize()
             ts.append(st.elapsed_time(en) * 1000.0)
         q = statistics.quantiles(ts, n=4)
-        out.append({"name": spec.case_name(case), "median_us": statistics.median(ts), "iqr_us": q[2] - q[0]})
+        out.append({"name": spec.case_name(case), "median_us": statistics.median(ts), "iqr_us": q[2] - q[0], "samples_us": ts})
     return {"cases": out, "total_us": sum(c["median_us"] for c in out)}
 
 
@@ -163,6 +176,7 @@ def main(argv=None):
     ap.add_argument("--lang", choices=["cuda", "cute"], help="default: .cu → cuda, .py → cute")
     ap.add_argument("--case-index", type=int, help="profile one performance case (once mode, zero-based)")
     ap.add_argument("--iters", type=int, default=100)
+    ap.add_argument("--seed", type=int, action="append", help="replay a correctness seed (repeatable)")
     a = ap.parse_args(argv)
     if a.iters < 2:
         ap.error("--iters must be >= 2")
@@ -178,13 +192,26 @@ def main(argv=None):
         print(json.dumps({"status": "DriverError", "reason": str(e)})); return 1
     except (RuntimeError, AttributeError) as e:
         print(json.dumps({"status": "Compile Error", "msg": str(e)[-3000:]})); return 1
-    res: dict = {"status": "Accepted"}
+    props = torch.cuda.get_device_properties(torch.cuda.current_device())
+    environment = {"device": props.name, "uuid": str(getattr(props, "uuid", "")),
+                   "capability": [props.major, props.minor], "sm_count": props.multi_processor_count,
+                   "torch": str(torch.__version__), "cuda": torch.version.cuda,
+                   "iterations": a.iters, "warmup": 5, "timing": "output-zero-and-solution"}
+    if lang == "cuda":
+        environment.update(arch=a.arch, nvcc=subprocess.check_output(["nvcc", "--version"], text=True).strip())
+    else:
+        environment["cute_arch_override"] = os.getenv("CUTE_DSL_ARCH")
+        try:
+            environment["cutlass_dsl"] = importlib.metadata.version("nvidia-cutlass-dsl")
+        except importlib.metadata.PackageNotFoundError:
+            environment["cutlass_dsl"] = None
+    res: dict = {"status": "Accepted", "environment": environment}
     try:
         if a.mode == "once":
             once(prepare, spec, a.case_index)
             return 0
         if a.mode in ("check", "all"):
-            res["check"] = check(prepare, spec)
+            res["check"] = check(prepare, spec, a.seed)
             if not res["check"]["ok"]:
                 res["status"] = "Wrong Answer"
         if a.mode in ("bench", "all") and res["status"] == "Accepted":

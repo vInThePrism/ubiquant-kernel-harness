@@ -19,7 +19,13 @@ ap.add_argument("--margin", type=float, default=None, help="相对提升阈值�
 ap.add_argument("--plateau", type=int, default=4, help="连续无提升多少轮后要求诊断")
 ap.add_argument("--reflect-every", type=int, default=4, help="每多少轮做一次反思（0=只在停滞时）")
 ap.add_argument("--timeout", type=int, default=1800, help="单个 agent 会话超时（秒）")
+ap.add_argument("--branch-every", type=int, default=3, help="fork a per-case winner every N proposals (0 disables)")
+ap.add_argument("--max-submissions", type=int, help="platform calls per invocation including baseline and confirmations")
 a = ap.parse_args()
+if a.max_submissions is not None and a.max_submissions < 1:
+    ap.error("--max-submissions must be positive")
+if a.branch_every < 0:
+    ap.error("--branch-every must be nonnegative")
 cfg = ProblemCfg.load(a.problem)
 if a.lang and a.lang != cfg.lang:
     cfg.lang = a.lang
@@ -43,15 +49,19 @@ try:
 except BlockingIOError:
     ap.error("another loop owns this problem in this checkout")
 st = load_state(cfg, a.eval_mode)
+st.submissions_left = a.max_submissions
 baseline(cfg, a.eval_mode, st)
 agents = a.agent.split(",")
 ragent = a.reflect_agent or agents[0]
 for i in range(a.rounds):
+    if a.eval_mode != "local" and st.submissions_left == 0:
+        print(json.dumps({"stop": "platform submission budget exhausted"}), flush=True)
+        break
     due = (a.reflect_every and st.n_rounds > 0 and st.n_rounds % a.reflect_every == 0) or (st.no_gain_rounds > 0 and st.no_gain_rounds % a.plateau == 0)
     if due and st.n_rounds > 0:
         print(json.dumps({"reflect": reflect(cfg, ragent, st, a.timeout)}, ensure_ascii=False), flush=True)
     rec = one_round(cfg, agents[i % len(agents)], st, margin=a.margin, plateau_n=a.plateau,
-                    timeout_s=a.timeout, eval_mode=a.eval_mode)
+                    timeout_s=a.timeout, eval_mode=a.eval_mode, branch_every=a.branch_every)
     print(json.dumps({k: rec.get(k) for k in ("ts", "agent", "decision", "total_us", "backend", "points",
                                                "from_insight", "predicted_total_us", "hypothesis")},
                      ensure_ascii=False), flush=True)

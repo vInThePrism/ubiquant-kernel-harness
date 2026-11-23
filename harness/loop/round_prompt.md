@@ -30,6 +30,9 @@
 3. 写 `{problem_dir}/round_report.md`，格式：
 ```
 hypothesis: <一句话：改了什么、为什么会更快、预期提升>
+target_case: <受益的 workload，以及可能回退的对照 workload>
+mechanism: <改动作用于哪个硬件资源；异步流水线需说明谁等待拷贝完成、谁允许覆盖 buffer>
+falsifier: <哪项观测会推翻这个解释；无计数器时可用逐 shape 耗时>
 change_class: <tiling|pipeline|tensor-core|fusion|memory-layout|launch|precision-split|shape-dispatch|other>
 from_insight: <选用的假设编号，如 H1；未选则写 none 并说明原因>
 predicted_total_us: <你预测的总时间（μs），只写数字>
