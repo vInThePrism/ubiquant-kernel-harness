@@ -38,6 +38,8 @@ def digest(rounds: list[dict], last_n: int = 8) -> str:
                          f"实测 {t or '?'} μs | {str(r.get('reason') or '')[:120]}")
             if r.get("falsifier"):
                 lines.append(f"  目标 {r.get('target_case', '?')} | 反证 {r['falsifier'][:120]}")
+            if r.get("feedback") and i >= len(rounds) - 2:
+                lines.append(r["feedback"][:2200])
             if r.get("evidence"):
                 lines.append(f"  原始观测 {r['evidence']}")
         if r.get("screen_decision"):

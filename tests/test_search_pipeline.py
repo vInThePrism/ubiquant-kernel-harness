@@ -143,7 +143,13 @@ times = [30, 40] if '// merged' in src else [20, 100] if '// variant' in src els
 print(json.dumps({'status':'Accepted', 'total_us':sum(times), 'cases':[
     {'name':str(i), 'median_us':t, 'samples_us':[t,t]} for i,t in enumerate(times)]}))
 """)
-    (tmp_path / "harness/profile/__main__.py").write_text("print('fixture')")
+    (tmp_path / "harness/profile/__main__.py").write_text("""
+import json, sys
+idx = int(sys.argv[sys.argv.index('--case-index') + 1])
+print(json.dumps({'status':'collected', 'launches':[
+    {'launch_id':str(i), 'kernel':'same', 'metrics':{'gpu__time_duration.sum':i+1},
+     'class':'unknown', 'hypotheses':[]} for i in (0,1)], 'index_seen':idx}))
+""")
     agent = tmp_path / "agent.py"
     agent.write_text("""
 from pathlib import Path
@@ -171,3 +177,10 @@ p.parents[1].joinpath('round_report.md').write_text('hypothesis: branch\\nfrom_i
     assert [o["role"] for o in data["observations"]] == ["candidate", "incumbent", "incumbent", "candidate"]
     assert data["observations"][0]["result"]["cases"][0]["samples_us"] == [30, 30]
     assert "samples_us" not in winner["cases"][0]
+    loser_data = json.loads((tmp_path / loser["evidence"]).read_text())["feedback"]
+    assert loser_data["profile"]["source_sha"] == loser["candidate_sha"]
+    assert loser_data["profile"]["index_seen"] == loser_data["profile"]["case_index"] == 1
+    assert [row["launch_id"] for row in loser_data["profile"]["launches"]] == ["0", "1"]
+    assert "launch 1 same" in loser["feedback"]
+    assert "launch 1 same" in driver.make_digest([loser])
+    assert data["feedback"]["schedule"]["plan"]["algorithm"]["family"] == "fused-gemm-bias-relu"

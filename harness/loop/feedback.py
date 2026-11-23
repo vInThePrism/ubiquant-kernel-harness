@@ -1,0 +1,90 @@
+"""Bind schedule, build and hardware evidence to one candidate and measurement scope."""
+import hashlib
+from harness.sol.calc import analyze
+from harness.sol.problems import REGISTRY
+from harness.sol.specs import H20
+
+
+def task_contract(cfg):
+    files = [cfg.dir / "local.py", cfg.dir / "problem.toml", *sorted((cfg.dir / "spec").rglob("*"))]
+    return {"problem": cfg.slug, "contest": cfg.contest, "reference_files": {
+        str(f.relative_to(cfg.dir)): hashlib.sha256(f.read_bytes()).hexdigest() for f in files if f.is_file()}}
+
+
+def select_case(cases, reference_cases):
+    previous = {c["name"]: c["median_us"] for c in reference_cases if "median_us" in c}
+    def priority(item):
+        _, case = item
+        us = case["median_us"]
+        return max(0, us - previous.get(case["name"], us)), us
+    return max(enumerate(cases), key=priority)
+
+
+def collect_feedback(cfg, source, schedule, observations, mode, profile_fn, previous_cases=()):
+    sha = hashlib.sha256(source.read_bytes()).hexdigest()
+    local = next((o["result"] for o in observations if o["role"] == "candidate" and o["worker"] == "local"
+                  and o["source_sha"] == sha), {})
+    platform = next((o["result"] for o in observations if o["role"] == "candidate" and o["worker"] == "platform"
+                     and o["source_sha"] == sha), {})
+    cases = local.get("cases") or []
+    env = local.get("environment") or {}
+    compiler = local.get("compiler") or {"status": "unavailable", "detail": "build artifacts not exposed"}
+    if local and not local.get("compiler") and str(local.get("status")).upper().replace(" ", "_") == "COMPILE_ERROR":
+        compiler = {"status": "error", "tool": cfg.lang, "log": local.get("msg") or local.get("reason") or "no diagnostic returned"}
+    if not local and str(platform.get("status")).upper().replace(" ", "_") == "COMPILE_ERROR":
+        compiler = {"status": "error", "tool": "platform", "log": platform.get("reason") or platform.get("error") or "no diagnostic returned"}
+    profile = {"status": "unavailable", "detail": "no verified local case timings"}
+    if mode != "platform" and cases and str(local.get("status")).upper() == "ACCEPTED":
+        index, case = select_case(cases, previous_cases)
+        profile = profile_fn(cfg, source, index, case)
+        profile.update(case=case["name"], case_index=index, device=env.get("device"), uuid=env.get("uuid"), source_sha=sha)
+    result = dict(source_sha=sha, task=task_contract(cfg), schedule=schedule, compiler=compiler, profile=profile,
+                  sanitizers=local.get("sanitizers", []))
+    # The H20 model is scoped to platform measurements or an identified local H20.
+    measured = platform if platform else local
+    if (platform or "H20" in (env.get("device") or "")) and cfg.slug in REGISTRY:
+        times = {c["name"]: c.get("runtime_us") or c.get("median_us") for c in measured.get("cases", [])}
+        times = {k: v for k, v in times.items() if isinstance(v, (float, int)) and v > 0}
+        if times:
+            result["roofline"] = analyze(REGISTRY[cfg.slug], H20, times)
+    return result
+
+
+def compact(feedback):
+    schedule, build, profile = (feedback[k] for k in ("schedule", "compiler", "profile"))
+    lines = [f"source {feedback['source_sha'][:12]}"]
+    if schedule:
+        alg = schedule["plan"]["algorithm"]
+        lines.append(f"{alg['family']} / {alg['partition']}, declared shared={schedule['declared_shared_bytes']} B")
+    lines.append(f"compiler {build.get('tool', '')}: {build.get('status', 'JIT')}")
+    if build.get("diagnostics") or build.get("status") == "error":
+        lines.append(str(build.get("diagnostics") or build.get("log"))[:600])
+    for symbol, resources in list(build.get("functions", {}).items())[:3]:
+        lines.append(f"ptxas {symbol[:80]} {resources}")
+    ptx = build.get("ptx", {})
+    if ptx.get("mechanisms"):
+        lines.append("embedded PTX " + ", ".join(ptx["mechanisms"][:6]))
+    sass = build.get("sass", {})
+    for symbol, ops in list(sass.get("static_sites", {}).items())[:3]:
+        sites = {k: v for k, v in ops.items() if k.startswith(("HGMMA", "QGMMA", "IGMMA", "UTMA", "HMMA"))}
+        if sites:
+            lines.append(f"binary static sites {symbol[:80]} {sites}")
+    for spec in build.get("specializations", []):
+        if spec["status"] == "error":
+            lines.append(f"JIT {spec['signature'][:160]} {spec['message'][:400]}")
+            break
+    for check in feedback.get("sanitizers", []):
+        lines.append(f"{check['tool']} {check['status']} on {check['cases']}")
+    roof = feedback.get("roofline", {})
+    measured = [r for r in roof.get("cases", []) if "runtime_us" in r]
+    if measured:
+        r = max(measured, key=lambda row: row["runtime_us"])
+        lines.append(f"H20 model ({roof['compute_dtype']}, provisional peaks) {r['case']} "
+                     f"{r['runtime_us']:.1f} us, model SOL {r['pct_sol']:.1f}%")
+    lines.append(f"NCU {profile.get('case', '')}: {profile['status']} {profile.get('detail', '')[:400]}")
+    for launch in sorted(profile.get("launches", []), key=lambda row: -row["metrics"]["gpu__time_duration.sum"])[:3]:
+        lines.append(f"launch {launch['launch_id']} {launch['kernel'][:100]} {launch['class']}, "
+                     f"{launch['metrics']['gpu__time_duration.sum']:.1f} us")
+        for finding in launch["hypotheses"][:2]:
+            lines.append(f"{finding['observed']} → {finding['hypothesis']}. Alternative: {finding['alternative']}. Test: {finding['experiment']}")
+    return "\n".join(lines)

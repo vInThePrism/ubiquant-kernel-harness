@@ -1,21 +1,49 @@
+// @schedule
+// {
+//   "version": 1,
+//   "algorithm": {"family": "fused-gemm-bias-relu", "partition": "one CTA per output tile", "inputs": ["A", "W", "bias"], "steps": [{"op": "contract", "reads": ["A", "W"], "result": "acc"}, {"op": "map", "reads": ["acc", "bias"], "result": "biased"}, {"op": "map", "reads": ["biased"], "result": "out"}], "outputs": ["out"]},
+//   "tile": [64, 64, 16],
+//   "block": [16, 16, 1],
+//   "roles": {"workers": 8},
+//   "buffers": {"A": {"slots": 1, "bytes_per_slot": 4352, "copy": "sync", "writer": "workers", "readers": ["workers"]}, "W": {"slots": 1, "bytes_per_slot": 4352, "copy": "sync", "writer": "workers", "readers": ["workers"]}},
+//   "edges": [{"buffer": "A", "kind": "ready", "src": "workers", "dst": "workers", "scope": "cta"}, {"buffer": "A", "kind": "reuse", "src": "workers", "dst": "workers", "scope": "cta"}, {"buffer": "W", "kind": "ready", "src": "workers", "dst": "workers", "scope": "cta"}, {"buffer": "W", "kind": "reuse", "src": "workers", "dst": "workers", "scope": "cta"}]
+// }
+// @parameters
+constexpr int KH_TILE_M = 64;
+constexpr int KH_TILE_N = 64;
+constexpr int KH_TILE_K = 16;
+constexpr int KH_BLOCK_X = 16;
+constexpr int KH_BLOCK_Y = 16;
+constexpr int KH_BLOCK_Z = 1;
+constexpr int KH_SLOTS_A = 1;
+constexpr int KH_BYTES_A = 4352;
+constexpr int KH_SLOTS_W = 1;
+constexpr int KH_BYTES_W = 4352;
+// @end-schedule
+
 // 种子解：正确优先的 fp32 分块 GEMM（CUDA core FMA），供 agent 迭代。
 // C[B,M] = relu(A[B,N] @ W[M,N]^T + b[M])，全部 fp32 行主序。
 #include <cuda_runtime.h>
 
 namespace {
-constexpr int TM = 64, TN = 64, TK = 16;  // block tile
-constexpr int RM = 4, RN = 4;             // 每线程 4x4，16x16 线程
+constexpr int TM = KH_TILE_M, TN = KH_TILE_N, TK = KH_TILE_K;  // block tile
+constexpr int RM = TM / KH_BLOCK_Y, RN = TN / KH_BLOCK_X;             // 每线程 4x4，16x16 线程
+
+static_assert(TM % KH_BLOCK_Y == 0 && TN % KH_BLOCK_X == 0 && KH_BLOCK_Z == 1);
+static_assert(TM == TN, "cooperative load uses equal A/W tile widths");
 
 __global__ void gemm_bias_relu(const float* __restrict__ A, const float* __restrict__ W,
                                const float* __restrict__ bias, float* __restrict__ C,
                                int B, int N, int M) {
     __shared__ float As[TK][TM + 4];
     __shared__ float Ws[TK][TN + 4];
-    const int tx = threadIdx.x, ty = threadIdx.y, tid = ty * 16 + tx;
+    static_assert(KH_SLOTS_A == 1 && KH_SLOTS_W == 1, "single-buffer seed");
+    static_assert(sizeof(As) == KH_BYTES_A && sizeof(Ws) == KH_BYTES_W, "shared layout differs from schedule");
+    const int tx = threadIdx.x, ty = threadIdx.y, tid = ty * KH_BLOCK_X + tx;
     const int row0 = blockIdx.y * TM, col0 = blockIdx.x * TN;
     float acc[RM][RN] = {};
     for (int k0 = 0; k0 < N; k0 += TK) {
-        for (int i = tid; i < TM * TK; i += 256) {  // 转置装入 smem：As[k][m]
+        for (int i = tid; i < TM * TK; i += KH_BLOCK_X * KH_BLOCK_Y) {  // 转置装入 smem：As[k][m]
             int m = i / TK, k = i % TK;
             int gr = row0 + m, gk = k0 + k;
             As[k][m] = (gr < B && gk < N) ? A[(size_t)gr * N + gk] : 0.f;
@@ -44,7 +72,9 @@ __global__ void gemm_bias_relu(const float* __restrict__ A, const float* __restr
 #pragma unroll
         for (int j = 0; j < RN; ++j) {
             int c = col0 + tx * RN + j;
+            // @region epilogue
             if (c < M) C[(size_t)r * M + c] = fmaxf(acc[i][j] + bias[c], 0.f);
+            // @end-region epilogue
         }
     }
 }
@@ -52,6 +82,6 @@ __global__ void gemm_bias_relu(const float* __restrict__ A, const float* __restr
 
 // Note: A, W, b, C are device pointers
 extern "C" void solution(const float* A, const float* W, const float* b, float* C, size_t B, size_t N, size_t M) {
-    dim3 block(16, 16), grid((unsigned)((M + TN - 1) / TN), (unsigned)((B + TM - 1) / TM));
+    dim3 block(KH_BLOCK_X, KH_BLOCK_Y), grid((unsigned)((M + TN - 1) / TN), (unsigned)((B + TM - 1) / TM));
     gemm_bias_relu<<<grid, block>>>(A, W, b, C, (int)B, (int)N, (int)M);
 }

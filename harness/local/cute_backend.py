@@ -40,6 +40,8 @@ def load_cute(src, arch):
         raise CandidateError(str(exc)) from exc
 
     cache = {}
+    feedback = {"tool": "cute.compile", "source_sha": hashlib.sha256(code).hexdigest(),
+                "specializations": [], "sass": {"status": "unavailable"}}
 
     def prepare(args):
         params, signature = [], []
@@ -54,9 +56,12 @@ def load_cute(src, arch):
         if key not in cache:
             try:
                 cache[key] = cute.compile(entry, *params)
+                feedback["specializations"].append({"signature": str(key), "status": "compiled"})
             except Exception as exc:
+                feedback["specializations"].append({"signature": str(key), "status": "error", "message": str(exc)[-3000:]})
                 raise CandidateError(str(exc)) from exc
         return cache[key], params
 
+    prepare.compiler = feedback
     prepare.source_dir = work  # DSL compilation may inspect the file after import.
     return prepare

@@ -21,6 +21,7 @@
 |---|---|
 | `python -m harness.lint --lang cuda FILE` | 平台等价静态检查 |
 | `python -m harness.sol --problem SLUG --from-json archive/platform_results.jsonl` | 每个用例距 H20 理论极限多远、访存还是计算受限 |
+| `python -m harness.preflight --file FILE --problem SLUG` | 写代码期间检查 schedule、lower 常量并编译当前草稿；可检查具名局部片段。 |
 | `python -m harness.local all --problem SLUG --file F` | （有 GPU 时）本地编译 + 与平台一致的正确性检查 + 九坤口径计时 |
 | `python -m harness.profile --nvtx-range harness_solution -- python -m harness.local once --problem SLUG --file F` | （有 GPU 时）ncu 两阶段摘要：瓶颈类别、SOL%、资源、前 3 个 stall 原因 |
 | `harness/runlab/cuda_lab.cu` | Run 实验室模板：一次 Run 在真 H20 上测多个变体（主办方许可待确认，搜索循环不执行） |

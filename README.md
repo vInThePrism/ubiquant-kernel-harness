@@ -49,10 +49,10 @@ python -m harness.local all --problem gemm-relu --file problems/gemm-relu/soluti
 python -m harness.loop --problem gemm-relu --lang cute --eval local --agent codex --rounds 2
 ```
 
-`--lang cute` 选择与配置的 CUDA 种子同目录、同名的 .py；已有 CuTe 配置可直接用。示例是通用 FP32 GEMM+ReLU 种子，仍须通过本机六个 shape 和零数检查。编译与 DLPack 参数绑定在计时区间之外。自动 profile 选择本地中位耗时最长的用例；手动对比其他用例时，在 `harness.local once` 后传 `--case-index 0` 等零基序号。
+`--lang cute` 选择与配置的 CUDA 种子同目录、同名的 .py；已有 CuTe 配置可直接用。示例是通用 FP32 GEMM+ReLU 种子，仍须通过本机六个 shape 和零数检查。编译与 DLPack 参数绑定在计时区间之外。自动 profile 优先选择相对当前总冠军绝对回退最大的本地用例；没有回退时选择耗时最长的用例；手动对比其他用例时，在 `harness.local once` 后传 `--case-index 0` 等零基序号。
 
 ## 自进化怎么工作
-- 脚本（零 token）：每轮结果 → `archive/rounds.jsonl`；`digest` 把它压成 ~25 行（最优轨迹、各类改动命中率、各用例涨跌、失败原因、预测偏差）；新最优自动跑 ncu → `scratch/profile_best.txt`。
+- 脚本（零 token）：每轮结果 → `archive/rounds.jsonl`；`digest` 把它压成 ~25 行（最优轨迹、各类改动命中率、各用例涨跌、失败原因、预测偏差）；逐候选记录 NCU 反馈，新最优的摘要写入 `scratch/profile_best.txt`。
 - 反思轮（token）：每 `--reflect-every` 轮或停滞时，agent 读摘要 + ncu + 代码，重写 `insights.md`（证据 → 机制 → 排序假设）。
 - 编码轮（token）：从 insights 选一条假设实现，写预测耗时；下一次反思会看到预测偏差。
 
@@ -93,6 +93,27 @@ python -m harness.loop --problem gemm-relu --lang cute --agent codex \
 python -m harness.local check --problem gemm-relu --file problems/gemm-relu/solution/solution.cu --seed 42
 ```
 
-这里 42 是示例，实际使用失败记录的 seed 和归档源码。每个种子在相同地址换一批输入再调用一次，两次都检查输出与输入副作用。局部 profile 仍是总冠军最慢 shape 的独立诊断运行。数值检查的覆盖限于已声明用例和输入分布。
+这里 42 是示例，实际使用失败记录的 seed 和归档源码。每个种子在相同地址换一批输入再调用一次，两次都检查输出与输入副作用。局部 profile 独立运行，计分继续使用普通评测的时间。数值检查的覆盖限于已声明用例和输入分布。
 
 设计依据是讲义第 6、14、19、24–28、34 页：由 agent 提出可反驳的机制解释，让脚本选择父代、执行验证、计量与晋级。相关实现参考 [PyTorch KernelAgent](https://pytorch.org/blog/kernelagent-hardware-guided-gpu-kernel-optimization-via-multi-agent-orchestration/)。
+
+## 分层表示、编译反馈与硬件诊断
+
+| 讲义 | 可执行入口 | 反馈与覆盖 |
+|---|---|---|
+| 11–15、20–23 | `harness.schedule` | 题目参考与规格由驱动取哈希。候选声明算法数据流、tile、CTA、warp roles 和共享 buffer。检查定义先于使用、角色分配、读前就绪和覆盖前释放。生成 CUDA/CuTe 常量。 |
+| 24–28 | `python -m harness.preflight` | 在编码会话内检查整个草稿或嵌回其原始上下文的具名片段。CUDA 使用 nvcc 和 ptxas，CuTe 使用真实参数的 JIT specialization。 |
+| 6、14、28、34 | `python -m harness.profile --json` | 按 launch 保存计数器、症状、竞争解释和区分实验。驱动在证据 JSON 上记录候选 SHA、case、设备及本次计时协议。 |
+| 24、28 | `python -m harness.loop --sanitize synccheck --sanitize racecheck` | 本地评测可在数值验证与计时之间运行两个检查器。检查题目提供的 CHECK_CASES，无边界用例时用首个性能用例。发现问题或缺少要求的工具时，该次结果不能晋级。 |
+
+两个 GEMM 种子展示 schedule 的完整格式。旧源码可直接测 baseline；新提案需要随源码提供 schedule。驱动会重建 `@parameters` 段，将实际评测源码、声明和结果一起归档。每个 `ready` 依赖从 writer 指向 reader，`reuse` 从各 reader 指回 writer，指向下一次对同一 slot 的写入。TMA 协议还要声明事务字节数与每个物理 slot 的 phase。检查针对声明中的 CTA 局部关系；实际线程到达次数、控制流、跨 CTA 顺序和浮点等价性仍需对应的独立验证。
+
+```bash
+candidate=problems/gemm-relu/solution/solution.cu
+python -m harness.preflight --file "$candidate" --check-only
+python -m harness.preflight --file "$candidate" --region epilogue --fragment /tmp/epilogue.cu
+python -m harness.preflight --file problems/gemm-relu/solution/solution.py --problem gemm-relu --case-index 2
+python -m harness.profile --csv counters.csv --json
+```
+
+片段需保留其在函数中的缩进和自由变量。可用 `--emit PATH` 导出通过静态检查的完整翻译单元。CUDA 编译结果记录工具链、flags、源码与二进制哈希、每个函数的 ptxas 资源和静态 SASS opcode 计数。若该二进制内嵌 PTX，还记录入口和 WGMMA、TMA、mbarrier 指令。CuTe 记录实际 JIT 参数签名及诊断。静态 opcode 说明二进制中有哪些指令；执行频次仍需相应的动态观测。平台只返回耗时时，已登记的题目可以显示 H20 解析模型的估算，峰值暂定项随结果保留。失败、计数器权限不足与工具不可用都会进入反馈。

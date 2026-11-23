@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 import re
 import subprocess
 from collections import defaultdict
@@ -73,7 +74,8 @@ def ncu_command(target_cmd: list[str], kernel_regex: str | None = None, launch_s
 
 def _num(v: str) -> float | None:
     try:
-        return float(v.replace(",", ""))
+        x = float(v.replace(",", ""))
+        return x if math.isfinite(x) else None
     except (ValueError, AttributeError):
         return None
 
@@ -86,27 +88,38 @@ def parse_csv(text: str) -> list[dict]:
     rows = list(csv.reader(io.StringIO("\n".join(lines))))
     header, units, data = rows[0], rows[1], rows[2:]
     out = []
-    for r in data:
+    for index, r in enumerate(data):
         d = dict(zip(header, r))
-        rec = {"kernel": d.get("Kernel Name", "?"), "metrics": {}}
+        rec = {"kernel": d.get("Kernel Name", "?"), "metrics": {}, "row": index,
+               "launch_id": d.get("ID"), "process": d.get("Process ID"), "device": d.get("Device"),
+               "context": d.get("Context"), "stream": d.get("Stream"), "grid": d.get("Grid Size"),
+               "block": d.get("Block Size")}
         for h, u in zip(header, units):
             if "__" in h:
                 x = _num(d.get(h, ""))
                 if x is not None:
                     if h == "gpu__time_duration.sum":  # 统一成 μs
-                        x = x / 1000.0 if u.strip() in ("nsecond", "ns") else x * 1000.0 if u.strip() in ("msecond", "ms") else x
+                        factor = {"nsecond": .001, "ns": .001, "usecond": 1, "us": 1, "µs": 1,
+                                  "msecond": 1000, "ms": 1000, "second": 1e6, "s": 1e6}.get(u.strip())
+                        if factor is None:
+                            continue
+                        x *= factor
                     rec["metrics"][h] = x
         out.append(rec)
     return out
 
 
 def aggregate(launches: list[dict]) -> list[dict]:
-    """同名 kernel 合并：时间求和，其余按时间加权平均。按总时间降序。"""
-    groups: dict[str, list[dict]] = defaultdict(list)
-    for l in launches:
-        groups[l["kernel"]].append(l["metrics"])
+    """Optional grouped view. Preserve launch identities even within matching geometry."""
+    groups = defaultdict(list)
+    for launch in launches:
+        key = tuple(launch.get(k) for k in ("kernel", "case", "device", "process", "context", "stream", "grid", "block"))
+        geometry = tuple(launch["metrics"].get(k) for k in ("launch__grid_size", "launch__block_size"))
+        groups[key + geometry].append(launch)
     res = []
-    for name, ms in groups.items():
+    for key, rows in groups.items():
+        name = key[0]
+        ms = [row["metrics"] for row in rows]
         t = [m.get("gpu__time_duration.sum", 0.0) for m in ms]
         tot = sum(t) or 1.0
         agg = {}
@@ -114,7 +127,7 @@ def aggregate(launches: list[dict]) -> list[dict]:
             vals = [(m[key], w) for m, w in zip(ms, t) if key in m]
             agg[key] = sum(v * w for v, w in vals) / (sum(w for _, w in vals) or 1.0)
         agg["gpu__time_duration.sum"] = sum(t)
-        res.append({"kernel": name, "launches": len(ms), "metrics": agg})
+        res.append({"kernel": name, "launches": len(ms), "metrics": agg, "records": rows})
     return sorted(res, key=lambda r: -r["metrics"]["gpu__time_duration.sum"])
 
 
@@ -171,12 +184,12 @@ def summarize(kernels: list[dict], top: int = 3) -> str:
     return "\n".join(out)
 
 
-def profile(target_cmd: list[str], **kw) -> tuple[str, list[dict]]:
-    query = subprocess.run(["ncu", "--query-metrics-mode", "all"], capture_output=True, text=True)
+def collect(target_cmd: list[str], **kw):
+    query = subprocess.run(["ncu", "--query-metrics", "--query-metrics-mode", "all"], capture_output=True, text=True)
     if query.returncode:
         raise RuntimeError((query.stderr or query.stdout)[-1200:])
     available = set(re.findall(r"\b[a-z][a-z0-9]*__[a-z0-9_.]+", query.stdout))
-    metrics = [m for m in METRICS if m in available or m.startswith("launch__")]
+    metrics = [m for m in METRICS if m in available]
     if "gpu__time_duration.sum" not in metrics:
         raise RuntimeError("ncu metric query missing gpu__time_duration.sum")
     p = subprocess.run(ncu_command(target_cmd, metrics=metrics, **kw), capture_output=True, text=True)
@@ -184,8 +197,13 @@ def profile(target_cmd: list[str], **kw) -> tuple[str, list[dict]]:
         raise RuntimeError("ncu 无 GPU 性能计数器权限（ERR_NVGPUCTRPERM）")
     if p.returncode:
         raise RuntimeError((p.stderr or p.stdout)[-1500:])
-    ks = aggregate(parse_csv(p.stdout))
-    if not ks or not all(k["metrics"]["gpu__time_duration.sum"] > 0 for k in ks):
-        raise RuntimeError("ncu 没有采到 kernel：\n" + (p.stderr or p.stdout)[-1500:])
-    missing = len(set(METRICS) - set(metrics))
-    return f"不可用指标 {missing}/{len(METRICS)}（nan=未采集）\n" + summarize(ks), ks
+    launches = parse_csv(p.stdout)
+    if not launches or any(row["metrics"].get("gpu__time_duration.sum", 0) <= 0 for row in launches):
+        raise RuntimeError("ncu 没有采到有效 launch：" + (p.stderr or p.stdout)[-1000:])
+    return launches, [metric for metric in METRICS if metric not in metrics]
+
+
+def profile(target_cmd: list[str], **kw) -> tuple[str, list[dict]]:
+    launches, missing = collect(target_cmd, **kw)
+    ks = aggregate(launches)
+    return f"不可用指标 {len(missing)}/{len(METRICS)}（nan=未采集）\n" + summarize(ks), ks

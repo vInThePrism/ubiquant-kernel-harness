@@ -79,6 +79,17 @@ def parse_submission_detail(text: str) -> dict[str, Any]:
     if m:
         out["user"], out["submitted_at_beijing"] = m.group(1), m.group(2)
 
+    if out["status"] == "COMPILE_ERROR":
+        before_code = t.split("Submitted code", 1)[0]
+        message = re.search(r"(?ims)^\s*(?:Standard error|Compiler (?:output|log)|Compilation (?:output|log))\s*\n(.+)", before_code)
+        if message:
+            out["reason"] = message[1].strip()[-4000:]
+        else:
+            messages = [line.strip() for line in before_code.splitlines()
+                        if re.search(r"(?:error[^:]{0,24}:|ptxas fatal|nvcc fatal)", line, re.I)]
+            if messages:
+                out["reason"] = "\n".join(messages)[:4000]
+
     cases = []
     bm = re.search(r"Benchmark results(.*?)(Submitted code|Copy code|$)", t, re.S)
     if bm:

@@ -10,7 +10,7 @@
 ## 历史摘要（脚本生成）
 {digest}
 
-## 当前最优的 ncu 摘要（脚本生成）
+## 当前总冠军的编译与硬件反馈
 {profile}
 
 ## 逐形状冠军（脚本生成）
@@ -21,7 +21,13 @@
 
 {directive}
 
-## 你可以运行的命令（都输出 JSON）
+## 生成与检查
+1. 在解文件的 `@schedule` 注释中提出变换。算法层描述有序数据流，调度层定义 tile、CTA、warp 分工和共享缓冲区。参考仓库 GEMM 种子格式。复用同一个 slot 的每个 reader 都需要 ready 和 reuse 边。直接编辑实现时同步更新声明。
+2. 写代码期间可多次调用 `python -m harness.preflight --check-only --file {solution}`。完成一个可编译的改动就运行 `python -m harness.preflight --file {solution} --problem {slug}`，读诊断、修正、再编译。CuTe 用 `--case-index N` 指定 specialization。改了 schedule 后用 `--check-only --emit {solution}` 同步生成的常量。
+3. 只写完局部片段时，在 /tmp 写含正确缩进的片段，加 `--region epilogue --fragment /tmp/fragment`。工具会把片段放回完整上下文并编译，诊断行号对应临时完整文件。工具缺失会报告 unavailable；保留这种覆盖边界。
+4. 优先看同一 candidate、case、launch 的观测。编译出的 opcode 和运行时计数器分别引用；对每个瓶颈假设写出替代解释与区分实验。
+
+## 静态检查
 - `python -m harness.lint --lang {lang} {solution}`：平台等价静态检查，error 必须清零
 
 ## 结束前必须

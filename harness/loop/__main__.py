@@ -20,6 +20,7 @@ ap.add_argument("--plateau", type=int, default=4, help="连续无提升多少轮
 ap.add_argument("--reflect-every", type=int, default=4, help="每多少轮做一次反思（0=只在停滞时）")
 ap.add_argument("--timeout", type=int, default=1800, help="单个 agent 会话超时（秒）")
 ap.add_argument("--branch-every", type=int, default=3, help="fork a per-case winner every N proposals (0 disables)")
+ap.add_argument("--sanitize", action="append", choices=["racecheck", "synccheck"], help="check local edge cases before timing")
 ap.add_argument("--max-submissions", type=int, help="platform calls per invocation including baseline and confirmations")
 a = ap.parse_args()
 if a.max_submissions is not None and a.max_submissions < 1:
@@ -27,6 +28,10 @@ if a.max_submissions is not None and a.max_submissions < 1:
 if a.branch_every < 0:
     ap.error("--branch-every must be nonnegative")
 cfg = ProblemCfg.load(a.problem)
+if a.sanitize:
+    if a.eval_mode == "platform":
+        ap.error("--sanitize requires a local evaluation worker")
+    cfg.sanitizers = tuple(dict.fromkeys(a.sanitize))
 if a.lang and a.lang != cfg.lang:
     cfg.lang = a.lang
     suffix = ".py" if a.lang == "cute" else ".cu"

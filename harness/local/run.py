@@ -12,18 +12,18 @@
 from __future__ import annotations
 
 import ctypes
-import hashlib
 import importlib.util
 import importlib.metadata
 import json
 import os
 import secrets
-import tempfile
 import statistics
 import subprocess
 import sys
 from pathlib import Path
 
+from .sanitizer import probe
+from .compiler import build_cuda, BuildError
 from .cute_backend import CandidateError, load_cute
 
 import torch
@@ -41,20 +41,7 @@ def load_spec(slug: str):
 
 
 def compile_cuda(src: Path, arch: str = "sm_90a") -> Path:
-    BUILD.mkdir(exist_ok=True)
-    version = subprocess.check_output(["nvcc", "--version"], timeout=15)
-    flags = ["-std=c++20", "-O3", f"-arch={arch}", "-Xcompiler", "-fPIC", "-shared", "-lineinfo"]
-    h = hashlib.sha256(src.read_bytes() + version + repr(flags).encode()).hexdigest()
-    so = BUILD / f"{src.stem}-{h}.so"
-    if not so.exists():
-        with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
-            output = Path(tmp) / "kernel.so"
-            p = subprocess.run(["nvcc", *flags, "-o", str(output), str(src)],
-                               capture_output=True, text=True, timeout=300)
-            if p.returncode:
-                raise RuntimeError("nvcc failed:\n" + p.stderr[-4000:])
-            os.replace(output, so)
-    return so
+    return build_cuda(src, arch, BUILD)[0]
 
 
 def bind(so: Path):
@@ -72,8 +59,14 @@ def _ct(a):
 
 
 def cuda_backend(src, arch):
-    fn = bind(compile_cuda(src, arch))
-    return lambda args: (fn, [_ct(a) for a in args])
+    binary, feedback = build_cuda(src, arch, BUILD)
+    fn = bind(binary)
+
+    def prepare(args):
+        return fn, [_ct(a) for a in args]
+
+    prepare.compiler = feedback
+    return prepare
 
 
 def check(prepare, spec, seeds=None) -> dict:
@@ -154,9 +147,10 @@ def bench(prepare, spec, iters: int = 100, warmup: int = 5) -> dict:
     return {"cases": out, "total_us": sum(c["median_us"] for c in out)}
 
 
-def once(prepare, spec, case_index=None) -> None:
+def once(prepare, spec, case_index=None, *, cases=None) -> None:
     """每个用例只调用一次（给 ncu 用：ncu 会对每次 kernel 启动做 replay）。"""
-    cases = spec.CASES if case_index is None else [spec.CASES[case_index]]
+    if cases is None:
+        cases = spec.CASES if case_index is None else [spec.CASES[case_index]]
     for case in cases:
         g = torch.Generator(device="cuda").manual_seed(7)
         args, _ = spec.make_args(case, g)
@@ -169,17 +163,20 @@ def once(prepare, spec, case_index=None) -> None:
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(description="本地编译 + 正确性 + 计时（九坤口径）")
-    ap.add_argument("mode", choices=["check", "bench", "all", "once"])
+    ap.add_argument("mode", choices=["check", "bench", "all", "once", "probe"])
     ap.add_argument("--problem", required=True)
     ap.add_argument("--file", type=Path, required=True)
     ap.add_argument("--arch", default=os.environ.get("HARNESS_CUDA_ARCH", "sm_90a"), help="平台编译目标未确认；wgmma 需要 sm_90a")
     ap.add_argument("--lang", choices=["cuda", "cute"], help="default: .cu → cuda, .py → cute")
     ap.add_argument("--case-index", type=int, help="profile one performance case (once mode, zero-based)")
+    ap.add_argument("--sanitize", choices=["synccheck", "racecheck"], action="append", default=[])
     ap.add_argument("--iters", type=int, default=100)
     ap.add_argument("--seed", type=int, action="append", help="replay a correctness seed (repeatable)")
     a = ap.parse_args(argv)
     if a.iters < 2:
         ap.error("--iters must be >= 2")
+    if a.sanitize and a.mode not in ("all", "check"):
+        ap.error("--sanitize requires all or check mode")
     spec = load_spec(a.problem)
     lang = a.lang or {".cu": "cuda", ".py": "cute"}.get(a.file.suffix)
     if not lang:
@@ -190,6 +187,8 @@ def main(argv=None):
         prepare = load_cute(a.file, a.arch) if lang == "cute" else cuda_backend(a.file, a.arch)
     except (OSError, ImportError, subprocess.SubprocessError) as e:
         print(json.dumps({"status": "DriverError", "reason": str(e)})); return 1
+    except BuildError as e:
+        print(json.dumps({"status": "Compile Error", "msg": str(e), "compiler": e.feedback})); return 1
     except (RuntimeError, AttributeError) as e:
         print(json.dumps({"status": "Compile Error", "msg": str(e)[-3000:]})); return 1
     props = torch.cuda.get_device_properties(torch.cuda.current_device())
@@ -205,8 +204,12 @@ def main(argv=None):
             environment["cutlass_dsl"] = importlib.metadata.version("nvidia-cutlass-dsl")
         except importlib.metadata.PackageNotFoundError:
             environment["cutlass_dsl"] = None
-    res: dict = {"status": "Accepted", "environment": environment}
+    res: dict = {"status": "Accepted", "environment": environment, "compiler": prepare.compiler}
     try:
+        probe_cases = getattr(spec, "CHECK_CASES", None) or spec.CASES[:1]
+        if a.mode == "probe":
+            once(prepare, spec, cases=probe_cases)
+            return 0
         if a.mode == "once":
             once(prepare, spec, a.case_index)
             return 0
@@ -214,6 +217,18 @@ def main(argv=None):
             res["check"] = check(prepare, spec, a.seed)
             if not res["check"]["ok"]:
                 res["status"] = "Wrong Answer"
+        if a.sanitize and res["status"] == "Accepted":
+            target = [sys.executable, "-m", "harness.local", "probe", "--problem", a.problem,
+                      "--file", str(a.file.resolve()), "--lang", lang, "--arch", a.arch]
+            res["sanitizers"] = []
+            for tool in dict.fromkeys(a.sanitize):
+                evidence = probe(tool, target)
+                evidence["cases"] = [spec.case_name(case) for case in probe_cases]
+                res["sanitizers"].append(evidence)
+                if evidence["status"] != "passed":
+                    res.update(status="Synchronization Error" if evidence["status"] == "finding" else "DriverError",
+                               reason=f"{tool} {evidence['status']}: {evidence['detail'][-600:]}")
+                    break
         if a.mode in ("bench", "all") and res["status"] == "Accepted":
             res.update(bench(prepare, spec, a.iters))
     except CandidateError as e:
