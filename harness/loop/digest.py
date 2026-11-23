@@ -36,6 +36,10 @@ def digest(rounds: list[dict], last_n: int = 8) -> str:
             lines.append(f"r{i} {ref} {r.get('backend') or '?'} {r['decision']} "
                          f"{str(r.get('hypothesis') or '')[:100]} | 预测 {r.get('predicted_total_us') or '?'} "
                          f"实测 {t or '?'} μs | {str(r.get('reason') or '')[:120]}")
+            if r.get("falsifier"):
+                lines.append(f"  目标 {r.get('target_case', '?')} | 反证 {r['falsifier'][:120]}")
+            if r.get("evidence"):
+                lines.append(f"  原始观测 {r['evidence']}")
         if r.get("screen_decision"):
             no_gain += 1
             continue
@@ -91,14 +95,14 @@ def case_champions(rounds: list[dict], margin: float = 0.03) -> list[dict]:
     """
     best = None
     for r in rounds:
-        if r.get("decision") == "keep" and _cases(r):
-            best = r
+        if r.get("change_class") == "baseline" or r.get("decision") == "keep":
+            best = r if r.get("decision") == "keep" and _cases(r) else None
     if best is None:
         return []
     base, backend = _cases(best), best.get("backend")
     champs: dict[str, dict] = {}
     for r in rounds:
-        if r is best or r.get("status") != "Accepted" or r.get("backend") != backend or not r.get("ts"):
+        if r.get("decision") == "invalid" or r.get("change_class") == "baseline" or r is best or str(r.get("status")).upper() != "ACCEPTED" or r.get("backend") != backend or not r.get("ts"):
             continue
         for name, us in _cases(r).items():
             ref = base.get(name)

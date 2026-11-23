@@ -128,3 +128,46 @@ def test_profile_cli_queries_then_collects_only_supported_metrics(tmp_path, monk
     profiler.chmod(0o755)
     summary, kernels = profile(["python", "worker"], nvtx_range="harness_solution")
     assert "不可用指标" in summary and kernels[0]["launches"] == 2
+
+
+def test_loop_forks_losing_case_winner_and_compares_to_incumbent(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    for directory in ("harness", "problems/gemm-relu"):
+        shutil.copytree(root / directory, tmp_path / directory, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy(root / ".gitignore", tmp_path)
+    (tmp_path / "harness/local/__main__.py").write_text("""
+import json, sys
+from pathlib import Path
+src = Path(sys.argv[sys.argv.index('--file')+1]).read_text()
+times = [30, 40] if '// merged' in src else [20, 100] if '// variant' in src else [50, 50]
+print(json.dumps({'status':'Accepted', 'total_us':sum(times), 'cases':[
+    {'name':str(i), 'median_us':t, 'samples_us':[t,t]} for i,t in enumerate(times)]}))
+""")
+    (tmp_path / "harness/profile/__main__.py").write_text("print('fixture')")
+    agent = tmp_path / "agent.py"
+    agent.write_text("""
+from pathlib import Path
+p = Path('problems/gemm-relu/solution/solution.cu')
+text = p.read_text()
+p.write_text(text + ('// merged' if '// variant' in text else '// variant') + '\\n')
+p.parents[1].joinpath('round_report.md').write_text('hypothesis: branch\\nfrom_insight: H0\\npredicted_total_us: 70')
+""")
+    (tmp_path / "harness/loop/agents.toml").write_text("[fake]\ncmd = " + json.dumps([sys.executable, str(agent)]))
+    def run(*cmd):
+        subprocess.run(cmd, cwd=tmp_path, check=True, capture_output=True, text=True)
+    run("git", "init", "-q")
+    run("git", "config", "user.name", "Test")
+    run("git", "config", "user.email", "test@localhost")
+    run("git", "add", ".")
+    run("git", "commit", "-qm", "seed")
+    run(sys.executable, "-m", "harness.loop", "--problem", "gemm-relu", "--agent", "fake",
+        "--eval", "local", "--rounds", "2", "--branch-every", "1")
+    baseline, loser, winner = map(json.loads, (tmp_path / "archive/rounds.jsonl").read_text().splitlines())
+    assert (loser["decision"], winner["decision"]) == ("lose", "keep")
+    assert winner["parent_sha"] == loser["candidate_sha"]
+    assert winner["incumbent_sha"] == baseline["candidate_sha"]
+    assert winner["samples_us"] == [70, 100, 100, 70]
+    data = json.loads((tmp_path / winner["evidence"]).read_text())
+    assert [o["role"] for o in data["observations"]] == ["candidate", "incumbent", "incumbent", "candidate"]
+    assert data["observations"][0]["result"]["cases"][0]["samples_us"] == [30, 30]
+    assert "samples_us" not in winner["cases"][0]

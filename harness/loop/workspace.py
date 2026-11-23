@@ -22,7 +22,7 @@ def snapshot(root):
     return states
 
 
-def session(repo, inputs, outputs, cmd, timeout, log):
+def session(repo, inputs, outputs, cmd, timeout, log, *, overrides=None, destinations=None):
     with tempfile.TemporaryDirectory(prefix="kernel-round-") as tmp:
         root = Path(tmp)
         for rel in inputs:
@@ -31,6 +31,8 @@ def session(repo, inputs, outputs, cmd, timeout, log):
                 dest = root / rel
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(src, dest)
+        for rel, source in (overrides or {}).items():
+            shutil.copyfile(source, root / rel)
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)
         before = snapshot(root)
         with log.open("w") as f:
@@ -58,5 +60,5 @@ def session(repo, inputs, outputs, cmd, timeout, log):
         if changed - outputs or any(after.get(p, (None,))[0] != "file" for p in changed):
             return 126
         for rel in changed:
-            shutil.copyfile(root / rel, repo / rel)
+            shutil.copyfile(root / rel, (destinations or {}).get(rel, repo / rel))
         return 0

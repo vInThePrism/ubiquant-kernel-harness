@@ -21,13 +21,15 @@ from pathlib import Path
 from typing import Any
 
 from harness.platform_exec.executor import eval_lock
+from .evaluation import decide, run_evaluation
+from .search import choose_parent, measurement_scope, save_evidence
 from .workspace import session
 from .digest import case_champions, champions_text, digest as make_digest, load_rounds
 
 REPO = Path(__file__).resolve().parents[2]
 ROUNDS_LOG = REPO / "archive" / "rounds.jsonl"
 MAX_WINS, MAX_TRAPS = 16, 16
-REPORT_KEYS = {"hypothesis", "change_class", "from_insight", "predicted_total_us",
+REPORT_KEYS = {"target_case", "falsifier", "mechanism", "hypothesis", "change_class", "from_insight", "predicted_total_us",
                "conclusion_if_win", "conclusion_if_loss"}
 
 
@@ -57,6 +59,8 @@ class State:
     no_gain_rounds: int = 0
     n_rounds: int = 0
     best_local_us: float | None = None
+    submissions_left: int | None = None
+    scope: str = ""
     recent: list[dict] = field(default_factory=list)
 
 
@@ -90,22 +94,6 @@ def guard_paths(changed: list[str], cfg: ProblemCfg, allowed: set[str] | None = 
     return [p for p in changed if p not in allowed]
 
 
-def decide(result: dict, best_total_us: float | None, margin: float) -> str:
-    """keep / tie / lose / invalid。margin 是相对噪声带。"""
-    t = result.get("total_us")
-    if (str(result.get("status")).upper() != "ACCEPTED" or type(t) not in (int, float)
-            or not math.isfinite(t) or t <= 0):
-        return "invalid"
-    if best_total_us is None:
-        return "keep"
-    r = result["total_us"] / best_total_us
-    if r < 1 - margin:
-        return "keep"
-    if r <= 1 + margin:
-        return "tie"
-    return "lose"
-
-
 def _read(p: Path, default: str = "无") -> str:
     return p.read_text().strip() if p.exists() and p.read_text().strip() else default
 
@@ -122,12 +110,12 @@ def render_prompt(cfg: ProblemCfg, st: State, plateau_n: int, digest_text: str =
     return tpl.format(solution=cfg.solution, problem_dir=f"problems/{cfg.slug}", contest=cfg.contest,
                       slug=cfg.slug, lang=cfg.lang, best_line=best, t_std_ms=cfg.t_std_ms or "未知",
                       digest=digest_text, profile=profile_text, directive=directive,
-                      champions=champions_text(case_champions(load_rounds(ROUNDS_LOG, cfg.slug)), Path(cfg.solution).suffix, cfg.slug))
+                      champions=champions_text(case_champions(st.recent), Path(cfg.solution).suffix, cfg.slug))
 
 
-def render_reflect_prompt(cfg: ProblemCfg, n_rounds: int, digest_text: str, profile_text: str) -> str:
+def render_reflect_prompt(cfg: ProblemCfg, n_rounds: int, digest_text: str, profile_text: str, rounds=()) -> str:
     tpl = (REPO / "harness/loop/reflect_prompt.md").read_text()
-    champs = champions_text(case_champions(load_rounds(ROUNDS_LOG, cfg.slug)), Path(cfg.solution).suffix, cfg.slug)
+    champs = champions_text(case_champions(rounds), Path(cfg.solution).suffix, cfg.slug)
     return tpl.format(problem_dir=f"problems/{cfg.slug}", slug=cfg.slug, solution=cfg.solution,
                       digest=digest_text, profile=profile_text, n_rounds=n_rounds, champions=champs)
 
@@ -151,7 +139,7 @@ def _git(*args: str) -> str:
     return subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True, check=True).stdout
 
 
-def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCfg, outputs: set[str]) -> int:
+def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCfg, outputs: set[str], *, rounds=(), seed=None, candidate=None) -> int:
     tpl = tomllib.loads((REPO / "harness/loop/agents.toml").read_text())[agent]["cmd"]
     cmd = [c.replace("{prompt}", prompt) for c in tpl]
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -161,14 +149,24 @@ def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCf
     for directory in (REPO / "harness", cfg.dir / "spec"):
         inputs.extend(p.relative_to(REPO) for p in directory.rglob("*")
                       if p.is_file() and "__pycache__" not in p.parts)
+    inputs.extend(p.relative_to(REPO) for p in (REPO / "docs/knowledge").glob("*.md"))
     archive = REPO / "archive" / "candidates" / cfg.slug
-    inputs.extend(p.relative_to(REPO) for p in sorted(archive.glob("*"))[-8:])
+    incumbent_row = next((r for r in reversed(rounds) if r.get("decision") == "keep"), None)
+    if incumbent_row and incumbent_row.get("ts"):
+        inputs.append((archive / (incumbent_row["ts"] + Path(cfg.solution).suffix)).relative_to(REPO))
+    for row in rounds[-8:]:
+        if row.get("evidence"):
+            inputs.append(row["evidence"])
+        if row.get("ts"):
+            inputs.append((archive / (row["ts"] + Path(cfg.solution).suffix)).relative_to(REPO))
     suffix = Path(cfg.solution).suffix  # 逐形状冠军的源码也要能读到，才能做形状分派合并
-    for c in case_champions(load_rounds(ROUNDS_LOG, cfg.slug)):
+    for c in case_champions(rounds):
         f = archive / f"{c['ts']}{suffix}"
         if f.is_file():
             inputs.append(f.relative_to(REPO))
-    return session(REPO, inputs, outputs, cmd, timeout_s, log)
+    return session(REPO, inputs, outputs, cmd, timeout_s, log,
+                   overrides={cfg.solution: seed} if seed else {},
+                   destinations={cfg.solution: candidate} if candidate else {})
 
 
 def _json_tail(stdout: str) -> dict | None:
@@ -225,73 +223,40 @@ def local_profile(cfg: ProblemCfg, file: Path, cases: list) -> str:
     return f"shape={case['name']} (case {index})\n{summary}"
 
 
-def evaluate(cfg: ProblemCfg, file: Path, mode: str, st: State, margin: float) -> dict:
-    if mode != "platform":
-        with eval_lock(Path.home() / ".kernel-harness-gpu.lock"):
-            local = local_eval(cfg, file)
-            local["backend"] = "local"
-            if mode == "local" and decide(local, st.best_total_us, margin) == "keep" and st.best_total_us:
-                # B-A-A-B. Each sample runs the trusted checker and all performance cases.
-                parent = REPO / cfg.solution
-                a1 = local_eval(cfg, parent)
-                a2 = local_eval(cfg, parent)
-                b2 = local_eval(cfg, file)
-                samples = [local, a1, a2, b2]
-                if any(decide(x, None, margin) == "invalid" for x in samples):
-                    failure = next(x for x in samples if decide(x, None, margin) == "invalid")
-                    return {"status": "Unconfirmed", "backend": "local",
-                            "reason": f"paired recheck: {failure.get('reason') or failure.get('status')}"}
-                local = max((local, b2), key=lambda x: x["total_us"]).copy()
-                local["backend"] = "local"
-                local["samples_us"] = [x["total_us"] for x in samples]
-                local["paired_reference_us"] = min(a1["total_us"], a2["total_us"])
-            if mode == "local" or decide(local, st.best_local_us, margin) == "invalid":
-                return local
-            gate = decide(local, st.best_local_us, margin)
-            if gate != "keep":
-                return {**local, "screen_decision": gate}
-    result = platform_eval(cfg, file)
-    result["backend"] = "platform"
-    if mode == "local+platform":
-        result["local_total_us"] = local["total_us"]
-        result["local_cases"] = local.get("cases", [])
-    # Only spend a second slot on a provisional improvement. Preserve both observations.
-    if st.best_total_us and decide(result, st.best_total_us, margin) == "keep":
-        repeat = platform_eval(cfg, file)
-        result["submission_ids"] = [result.get("submission_id"), repeat.get("submission_id")]
-        result["samples_us"] = [result.get("total_us"), repeat.get("total_us")]
-        if not repeat.get("submission_id") or not result.get("submission_id") or result["submission_id"] == repeat["submission_id"]:
-            result.update(status="Unconfirmed", reason="missing distinct submission IDs")
-        elif decide(repeat, st.best_total_us, margin) == "invalid":
-            result.update(status="Unconfirmed", reason=str(repeat.get("status")))
-        elif repeat["total_us"] >= result["total_us"]:
-            result.update({k: repeat.get(k) for k in ("total_us", "points", "cases", "url")})
-    return result
+def evaluate(cfg: ProblemCfg, file: Path, mode: str, st: State, margin: float, observations=None) -> dict:
+    def measure(backend, source, role):
+        if backend == "platform" and st.submissions_left is not None:
+            if st.submissions_left == 0:
+                return {"status": "BudgetExhausted", "reason": "platform submission budget exhausted"}
+            st.submissions_left -= 1
+        worker = local_eval if backend == "local" else platform_eval
+        result = worker(cfg, source)
+        if observations is not None:
+            observations.append({"role": role, "worker": backend,
+                                 "source_sha": hashlib.sha256(source.read_bytes()).hexdigest(),
+                                 "result": result.copy()})
+        return result
+
+    incumbent = REPO / cfg.solution if cfg else None
+    return run_evaluation(file, incumbent, mode, st, margin, measure,
+                          eval_lock(Path.home() / ".kernel-harness-gpu.lock"))
 
 
-def lint_file(cfg: ProblemCfg) -> dict:
-    p = subprocess.run([sys.executable, "-m", "harness.lint", "--lang", cfg.lang, cfg.solution],
+def lint_file(cfg: ProblemCfg, file=None) -> dict:
+    p = subprocess.run([sys.executable, "-m", "harness.lint", "--lang", cfg.lang, str(file or cfg.solution)],
                        cwd=REPO, capture_output=True, text=True)
     return json.loads(p.stdout) if p.stdout.strip() else {"ok": False, "error": p.stderr}
 
 
 def load_state(cfg: ProblemCfg, mode: str = "platform") -> State:
-    st = State()
-    for r in load_rounds(ROUNDS_LOG, cfg.slug):
-        if r.get("lang", "cuda") != cfg.lang:
-            continue
-        if r.get("mode") != mode or r.get("contest") != cfg.contest:
-            continue
-        st.recent.append(r)
-        if r.get("change_class") == "baseline":
-            continue
-        st.n_rounds += 1
-        if r["decision"] == "keep":
-            st.best_total_us, st.best_points, st.no_gain_rounds = r["total_us"], r.get("points"), 0
-            st.best_local_us = r.get("local_total_us")
-        else:
-            st.no_gain_rounds += 1
-    return st
+    history = [r for r in load_rounds(ROUNDS_LOG, cfg.slug)
+               if r.get("lang", "cuda") == cfg.lang and r.get("mode") == mode
+               and r.get("contest") == cfg.contest]
+    return State(recent=history)
+
+
+def compact_cases(cases):
+    return [{k: v for k, v in case.items() if k != "samples_us"} for case in cases or []]
 
 
 def baseline(cfg: ProblemCfg, mode: str, st: State) -> None:
@@ -299,7 +264,15 @@ def baseline(cfg: ProblemCfg, mode: str, st: State) -> None:
     sol = REPO / cfg.solution
     if not lint_file(cfg)["ok"]:
         raise SystemExit("baseline failed lint")
-    res = evaluate(cfg, sol, mode, State(), 0)
+    observations = []
+    initial = State(submissions_left=st.submissions_left)
+    res = evaluate(cfg, sol, mode, initial, 0, observations)
+    st.submissions_left = initial.submissions_left
+    env = next((o["result"].get("environment") for o in observations if o["worker"] == "local"), None)
+    st.scope = measurement_scope(cfg, mode, REPO, env)
+    st.recent = [r for r in st.recent if r.get("scope") == st.scope]
+    st.n_rounds = sum(r.get("change_class") != "baseline" for r in st.recent)
+    st.no_gain_rounds = 0
     if decide(res, None, 0) == "invalid":
         if str(res.get("status")).upper().replace(" ", "_") not in {"WRONG_ANSWER", "COMPILE_ERROR"}:
             raise SystemExit(f"baseline unavailable: {res}")
@@ -309,10 +282,17 @@ def baseline(cfg: ProblemCfg, mode: str, st: State) -> None:
         st.best_points = res.get("points")
         st.best_local_us = res.get("local_total_us")
     sha = hashlib.sha256(sol.read_bytes()).hexdigest()
-    row = {"slug": cfg.slug, "contest": cfg.contest, "mode": mode, "lang": cfg.lang, "candidate_sha": sha,
+    ts = str(time.time_ns())
+    archive = REPO / "archive/candidates" / cfg.slug
+    archive.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(sol, archive / (ts + sol.suffix))
+    evidence = Path("archive/evidence") / cfg.slug / (ts + ".json")
+    save_evidence(REPO / evidence, {"scope": st.scope, "observations": observations})
+    row = {"ts": ts, "scope": st.scope, "evidence": str(evidence), "slug": cfg.slug, "contest": cfg.contest, "mode": mode, "lang": cfg.lang, "candidate_sha": sha,
            "hypothesis": "measured starting source", "change_class": "baseline",
            "decision": "keep" if st.best_total_us else "invalid",
            **{k: res.get(k) for k in ("status", "backend", "total_us", "local_total_us", "cases", "reason")}}
+    row["cases"] = compact_cases(row.get("cases"))
     st.recent.append(row)
     ROUNDS_LOG.parent.mkdir(exist_ok=True, parents=True)
     with ROUNDS_LOG.open("a") as f:
@@ -325,49 +305,70 @@ def baseline(cfg: ProblemCfg, mode: str, st: State) -> None:
 def reflect(cfg: ProblemCfg, agent: str, st: State, timeout_s: int) -> dict:
     ins = f"problems/{cfg.slug}/insights.md"
     prompt = render_reflect_prompt(cfg, st.n_rounds, make_digest(st.recent),
-                                   _read(cfg.dir / "scratch" / "profile_best.txt"))
+                                   _read(cfg.dir / "scratch" / "profile_best.txt"), st.recent)
     before = _read(REPO / ins, "")
     log = REPO / "logs" / f"{cfg.slug}-{time.time_ns()}-{agent}-reflect.log"
-    rc = run_agent(agent, prompt, timeout_s, log, cfg, {ins})
+    rc = run_agent(agent, prompt, timeout_s, log, cfg, {ins}, rounds=st.recent)
     return {"agent": agent, "rc": rc, "insights_updated": rc == 0 and before != _read(REPO / ins, "")}
 
 
+def current_session(rounds):
+    for i in range(len(rounds) - 1, -1, -1):
+        if rounds[i].get("change_class") == "baseline":
+            return rounds[i:]
+    return rounds
+
+
 def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_n: int,
-              timeout_s: int, eval_mode: str = "platform") -> dict:
+              timeout_s: int, eval_mode: str = "platform", branch_every: int = 3) -> dict:
     sol = REPO / cfg.solution
-    parent = sol.read_bytes()
-    parent_sha = hashlib.sha256(parent).hexdigest()
+    incumbent = hashlib.sha256(sol.read_bytes()).hexdigest()
     report_path = cfg.dir / "round_report.md"
     report_path.unlink(missing_ok=True)
     ts = str(time.time_ns())
     prompt = render_prompt(cfg, st, plateau_n, make_digest(st.recent),
                            _read(cfg.dir / "scratch" / "profile_best.txt"))
+    archive = REPO / "archive/candidates" / cfg.slug
+    archive.mkdir(parents=True, exist_ok=True)
+    candidate = archive / (ts + sol.suffix)
+    branch = choose_parent(st.recent, incumbent, archive, sol.suffix, branch_every)
+    seed = branch[1] if branch else sol
+    parent_sha = hashlib.sha256(seed.read_bytes()).hexdigest()
+    if branch:
+        row = branch[0]
+        prompt += (f"\n本轮从逐用例赢家 {row['ts']} 分支，工作区解已载入该版本。"
+                   f"该父代总耗时 {row['total_us']} μs。上面的 profile 属于当前总冠军。\n")
     rc = run_agent(agent, prompt, timeout_s, REPO / "logs" / f"{cfg.slug}-{ts}-{agent}.log", cfg,
-                   {cfg.solution, str(report_path.relative_to(REPO)), f"problems/{cfg.slug}/notes.md"})
+                   {cfg.solution, str(report_path.relative_to(REPO)), f"problems/{cfg.slug}/notes.md"},
+                   rounds=st.recent, seed=seed, candidate=candidate)
     report = parse_report(report_path.read_text()) if report_path.exists() else {}
     rec: dict[str, Any] = {"ts": ts, "slug": cfg.slug, "agent": agent, "agent_rc": rc, **report}
 
     rec.update(mode=eval_mode, lang=cfg.lang, contest=cfg.contest, parent_sha=parent_sha,
-               candidate_sha=hashlib.sha256(sol.read_bytes()).hexdigest())
-    if rc or not report.get("hypothesis") or not report.get("from_insight"):
+               scope=st.scope, incumbent_sha=incumbent,
+               candidate_sha=hashlib.sha256(candidate.read_bytes()).hexdigest() if candidate.exists() else parent_sha)
+    if rc or report.get("change_class") == "baseline" or not report.get("hypothesis") or not report.get("from_insight"):
         rec.update(decision="invalid", reason=f"agent rc={rc} or incomplete report")
     elif not valid_prediction(report.get("predicted_total_us")):
         rec.update(decision="invalid", reason="missing finite positive prediction")
-    elif parent == sol.read_bytes():
+    elif not candidate.exists() or rec["candidate_sha"] == incumbent:
         rec.update(decision="invalid", reason="unchanged candidate")
+    elif any(r.get("candidate_sha") == rec["candidate_sha"] and
+             str(r.get("status")).upper() == "ACCEPTED" for r in current_session(st.recent)):
+        rec.update(decision="duplicate", reason="source already measured in this evaluation scope")
     else:
-        lr = lint_file(cfg)
+        lr = lint_file(cfg, candidate)
         if not lr.get("ok"):
             rec.update(decision="invalid", reason="lint", lint=lr.get("violations"))
         else:
-            cand_dir = REPO / "archive" / "candidates" / cfg.slug
-            cand_dir.mkdir(parents=True, exist_ok=True)
-            candidate = cand_dir / f"{ts}{sol.suffix}"
-            shutil.copy(sol, candidate)
-            sol.write_bytes(parent)
-            res = evaluate(cfg, candidate, eval_mode, st, margin)
+            observations = []
+            res = evaluate(cfg, candidate, eval_mode, st, margin, observations)
+            evidence = Path("archive/evidence") / cfg.slug / (ts + ".json")
+            save_evidence(REPO / evidence, {"scope": st.scope, "observations": observations})
+            rec["evidence"] = str(evidence)
             rec.update({k: res.get(k) for k in ("status", "total_us", "points", "cases", "url", "backend",
                                                 "local_total_us", "submission_ids", "samples_us", "screen_decision", "paired_reference_us", "reason")})
+            rec["cases"] = compact_cases(rec.get("cases"))
             rec["decision"] = res.get("screen_decision") or decide(
                 res, res.get("paired_reference_us", st.best_total_us), margin)
             if rec["decision"] == "invalid" and not rec.get("reason"):
@@ -381,11 +382,11 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
             (cfg.dir / "scratch" / "profile_best.txt").write_text(local_profile(cfg, sol, res.get("local_cases", res.get("cases")) or []))
         update_wins_traps(cfg.dir / "wins_traps.md", rec["decision"], report, rec.get("total_us"))
         paths = [cfg.solution, str(cfg.dir / "notes.md"), str(cfg.dir / "wins_traps.md")]
+        paths = [path for path in paths if (REPO / path).exists()]
         _git("add", "--", *paths)
         _git("commit", "-q", "-m", f"[{cfg.slug}] {rec.get('total_us')} us: {rec.get('hypothesis', '')[:60]}", "--", *paths)
         st.best_total_us, st.best_points, st.no_gain_rounds = rec["total_us"], rec.get("points"), 0
     else:
-        sol.write_bytes(parent)
         st.no_gain_rounds += 1
         update_wins_traps(cfg.dir / "wins_traps.md", rec["decision"], report, rec.get("total_us"))
     st.recent.append(rec)
