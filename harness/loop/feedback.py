@@ -1,4 +1,5 @@
 """Bind schedule, build and hardware evidence to one candidate and measurement scope."""
+from harness.profile.paired import compare
 import hashlib
 from harness.sol.calc import analyze
 from harness.sol.problems import REGISTRY
@@ -20,7 +21,7 @@ def select_case(cases, reference_cases):
     return max(enumerate(cases), key=priority)
 
 
-def collect_feedback(cfg, source, schedule, observations, mode, profile_fn, previous_cases=()):
+def collect_feedback(cfg, source, schedule, observations, mode, profile_fn, previous_cases=(), parent_source=None):
     sha = hashlib.sha256(source.read_bytes()).hexdigest()
     local = next((o["result"] for o in observations if o["role"] == "candidate" and o["worker"] == "local"
                   and o["source_sha"] == sha), {})
@@ -40,6 +41,17 @@ def collect_feedback(cfg, source, schedule, observations, mode, profile_fn, prev
         profile.update(case=case["name"], case_index=index, device=env.get("device"), uuid=env.get("uuid"), source_sha=sha)
     result = dict(source_sha=sha, task=task_contract(cfg), schedule=schedule, compiler=compiler, profile=profile,
                   sanitizers=local.get("sanitizers", []))
+    if parent_source and profile.get("status") == "collected":
+        parent = profile_fn(cfg, parent_source, index, case)
+        parent.update(source_sha=hashlib.sha256(parent_source.read_bytes()).hexdigest(), case=case["name"])
+        result["parent_profile"] = parent
+        result["launch_deltas"] = compare(parent, profile)
+    sites = compiler.get("sass", {}).get("static_sites", {})
+    for launch in profile.get("launches", []):
+        symbol = launch["kernel"]
+        launch["confirmed_static_and_executed"] = {
+            op: count for op, count in launch.get("executed_opcodes", {}).items()
+            if count > 0 and sites.get(symbol, {}).get(op, 0) > 0}
     # The H20 model is scoped to platform measurements or an identified local H20.
     measured = platform if platform else local
     if (platform or "H20" in (env.get("device") or "")) and cfg.slug in REGISTRY:
@@ -85,6 +97,16 @@ def compact(feedback):
     for launch in sorted(profile.get("launches", []), key=lambda row: -row["metrics"]["gpu__time_duration.sum"])[:3]:
         lines.append(f"launch {launch['launch_id']} {launch['kernel'][:100]} {launch['class']}, "
                      f"{launch['metrics']['gpu__time_duration.sum']:.1f} us")
+        executed = {k: v for k, v in launch.get("executed_opcodes", {}).items()
+                    if k.startswith(("HGMMA", "IGMMA", "QGMMA", "UTMA")) and v > 0}
+        if executed:
+            lines.append(f"executed opcodes on this launch: {executed}")
         for finding in launch["hypotheses"][:2]:
             lines.append(f"{finding['observed']} → {finding['hypothesis']}. Alternative: {finding['alternative']}. Test: {finding['experiment']}")
+    for symbol, delta in list(feedback.get("build_deltas", {}).items())[:3]:
+        lines.append(f"ptxas child minus parent {symbol[:60]} {delta}")
+    for pair in feedback.get("launch_deltas", [])[:3]:
+        relevant = {k: round(v, 3) for k, v in pair["delta"].items()
+                    if any(term in k for term in ("register", "dram__bytes", "stall", "local_ld", "duration"))}
+        lines.append(f"child minus parent {pair['kernel'][:60]} {relevant}")
     return "\n".join(lines)

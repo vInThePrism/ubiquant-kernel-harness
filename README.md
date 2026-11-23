@@ -117,3 +117,14 @@ python -m harness.profile --csv counters.csv --json
 ```
 
 片段需保留其在函数中的缩进和自由变量。可用 `--emit PATH` 导出通过静态检查的完整翻译单元。CUDA 编译结果记录工具链、flags、源码与二进制哈希、每个函数的 ptxas 资源和静态 SASS opcode 计数。若该二进制内嵌 PTX，还记录入口和 WGMMA、TMA、mbarrier 指令。CuTe 记录实际 JIT 参数签名及诊断。静态 opcode 说明二进制中有哪些指令；执行频次仍需相应的动态观测。平台只返回耗时时，已登记的题目可以显示 H20 解析模型的估算，峰值暂定项随结果保留。失败、计数器权限不足与工具不可用都会进入反馈。
+
+## 高级实验入口
+
+- `--family tiling --family split-k --beam-width 3` 并行生成不同家族的提案。校验、GPU 计时和晋级串行进行，父代从同一测量范围的已验算候选中选取。`--dispatch` 在 CUDA GEMM 的本地时间上拟合单轴分派阈值，再将阈值两侧及等于阈值的输入加入正确性检查。
+- `python -m harness.seal --file FILE --region epilogue --problem gemm-relu` 从 stdin 接受 JSONL，每行含当前片段的 `prefix`。每个前缀都会独立封闭定界符并调用 preflight。调用者负责流式提交快照，编译错误返回给生成器。CuTe preflight 保存 JIT specialization 的 cubin 指令摘要，需要本地 CuTe 和 cuobjdump。
+- CUDA GEMM 的 `intrinsic` 字段生成标量运算，`@cta-cycle` 绑定共享数组和同步点。二维 TMA 的标准 `KH_TMA_<buffer>::init/issue/wait/release` 调用生成每 slot 的 PTX 事务与 phase。它要求一名发起线程、全 CTA 一致到达、128 字节对齐的共享区及与传输大小匹配的 tensor map。任意手写控制流和外部 tensor map 描述符仍需运行时验证。
+- `python -m harness.fpcheck 'relu(acc+bias)' 'relu(acc+bias)'` 使用 libz3 对两路 binary32 标量表达式寻找反例。CUDA 提案可用 `// @fp32 EXPR` 和 `return ...; // @fp32-result` 将此检查绑定至题目可信的 epilogue.ref。超时返回 unknown。axpy-u32 示例通过独立的模 2^32 多项式检查生成标量代码。这些检查的结论只覆盖绑定的表达式。
+- `HARNESS_CACHE=warm|cold|platform` 控制计时前访问。warm 重跑相同输入，cold 在计时外写入四倍 L2 容量的缓冲区。两者规定可重复的访问序列，实际命中率仍由硬件计数器测定。在专用设备上可用 `python -m harness.local.clocks --uuid GPU-... --mhz 1200 --restore unlocked -- COMMAND` 设置频率，采样核验并在退出时恢复。恢复值应与运行前的配置一致。
+- `python -m harness.local.memory --file FILE --problem gemm-relu --case-index 0` 单独调用 Nsight Systems，从设备分配/释放事件重建峰值和候选 NVTX 范围内的额外峰值。普通计时同时记录 PyTorch allocator 峰值与设备内存净变化。诊断运行的时间不参与晋级。
+- `python -m harness.sol.calibrate --out rates.json` 测本卡 FP32 GEMM 和拷贝带宽。`--eval local --calibration rates.json --roofline-target .9` 要求设备 UUID、精度和用例匹配，并在效率达到目标且连续停滞时停止。实测参考峰值只适用于匹配的机制和测量条件。
+- `python -m harness.loop --problem axpy-u32 --eval local --rounds 1 --agent codex` 运行第二个算子。先在同一 checkout 运行 gemm-relu，axpy-u32 的生成会话会收到有实测记录、机制匹配的其他算子源文件。重复的 schedule 诊断会缩减为可用 pytest 执行的样例，路径记录在 round 的 regression 字段。

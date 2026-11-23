@@ -50,6 +50,14 @@ def main(argv=None):
         if a.region:
             draft = replace_region(draft, lang, a.region, a.fragment.read_text())
         source, schedule = lower(draft, lang)
+        if a.problem:
+            problem_dir = Path(__file__).resolve().parents[1] / "problems" / a.problem
+            if (problem_dir / "scalar.ref").is_file():
+                from harness.map_ir import verify
+                source = verify(source, (problem_dir / "scalar.ref").read_text().strip())
+            if "// @fp32 " in source:
+                from harness.fpcheck import check
+                source = check(source, (problem_dir / "epilogue.ref").read_text().strip())
         result.update(schedule=schedule, source_sha=hashlib.sha256(source.encode()).hexdigest(),
                       region=a.region, lint=lint(source, lang))
         if not result["lint"]["ok"]:
@@ -74,7 +82,7 @@ def main(argv=None):
                             raise ValueError("case index outside performance cases")
                         case = spec.CASES[a.case_index]
                         args, _ = spec.make_args(case, torch.Generator(device="cuda").manual_seed(7))
-                        prepare = load_cute(p, a.arch)
+                        prepare = load_cute(p, a.arch, inspect_binary=True)
                         result.update(case=spec.case_name(case), compiler=prepare.compiler)
                         prepare(args)
                 result["status"] = "compiled"
@@ -82,7 +90,7 @@ def main(argv=None):
         result.update(status="compile_error", compiler=exc.feedback)
     except CandidateError as exc:
         result.update(status="compile_error", detail=str(exc)[-3000:])
-    except (ValueError, RecursionError) as exc:
+    except (SyntaxError, ValueError, RecursionError) as exc:
         result.update(status="invalid", detail=str(exc))
     except (OSError, ImportError, subprocess.SubprocessError) as exc:
         result.update(status="unavailable", detail=str(exc))

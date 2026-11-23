@@ -19,6 +19,12 @@ ap.add_argument("--margin", type=float, default=None, help="相对提升阈值�
 ap.add_argument("--plateau", type=int, default=4, help="连续无提升多少轮后要求诊断")
 ap.add_argument("--reflect-every", type=int, default=4, help="每多少轮做一次反思（0=只在停滞时）")
 ap.add_argument("--timeout", type=int, default=1800, help="单个 agent 会话超时（秒）")
+ap.add_argument("--profile-memory", action="store_true", help="collect Nsight Systems allocation evidence on the profiled shape")
+ap.add_argument("--calibration", type=Path, help="local FP32 roofline from python -m harness.sol.calibrate")
+ap.add_argument("--roofline-target", type=float, default=.9)
+ap.add_argument("--dispatch", action="store_true", help="fit a GEMM CUDA threshold from local measurements")
+ap.add_argument("--family", action="append", help="one concurrent proposal per named family per round")
+ap.add_argument("--beam-width", type=int, default=3)
 ap.add_argument("--branch-every", type=int, default=3, help="fork a per-case winner every N proposals (0 disables)")
 ap.add_argument("--sanitize", action="append", choices=["racecheck", "synccheck"], help="check local edge cases before timing")
 ap.add_argument("--max-submissions", type=int, help="platform calls per invocation including baseline and confirmations")
@@ -28,6 +34,13 @@ if a.max_submissions is not None and a.max_submissions < 1:
 if a.branch_every < 0:
     ap.error("--branch-every must be nonnegative")
 cfg = ProblemCfg.load(a.problem)
+cfg.profile_memory = a.profile_memory
+if cfg.profile_memory and a.eval_mode == "platform":
+    ap.error("--profile-memory needs a local device")
+if cfg.contest == "local-only" and a.eval_mode != "local":
+    ap.error("local-only example requires --eval local")
+if a.dispatch and a.eval_mode == "platform":
+    ap.error("dispatch needs local boundary validation")
 if a.sanitize:
     if a.eval_mode == "platform":
         ap.error("--sanitize requires a local evaluation worker")
@@ -40,7 +53,7 @@ if a.lang and a.lang != cfg.lang:
         ap.error(f"missing seed {cfg.solution}")
 if cfg.lang not in {"cuda", "cute"}:
     ap.error("supported languages: cuda or cute")
-if a.rounds < 1 or a.timeout < 1:
+if a.beam_width < 1 or a.rounds < 1 or a.timeout < 1:
     ap.error("rounds and timeout must be positive")
 if a.margin is None:
     a.margin = 0.01 if a.eval_mode == "local" else 0.08
@@ -56,19 +69,52 @@ except BlockingIOError:
 st = load_state(cfg, a.eval_mode)
 st.submissions_left = a.max_submissions
 baseline(cfg, a.eval_mode, st)
+calibrated_bound = None
+if a.calibration:
+    import math
+    from harness.sol.calibrate import bound
+    from harness.sol.problems import REGISTRY
+    cal = json.loads(a.calibration.read_text())
+    baseline_row = st.recent[-1]
+    data = json.loads((cfg.dir.parents[1] / baseline_row["evidence"]).read_text())
+    uuid = data["observations"][0]["result"].get("environment", {}).get("uuid")
+    definition = REGISTRY.get(cfg.slug)
+    if (a.eval_mode != "local" or not definition or definition.compute_dtype != cal.get("dtype") or
+            not uuid or cal.get("uuid") != uuid or not 0 < a.roofline_target <= 1 or
+            not all(math.isfinite(cal[k]) and cal[k] > 0 for k in ("bytes_per_us", "flops_per_us"))):
+        ap.error("calibration must match the local GPU and compute dtype and contain positive rates")
+    calibrated_bound = bound(baseline_row["local_cases"], definition, cal)
 agents = a.agent.split(",")
 ragent = a.reflect_agent or agents[0]
 for i in range(a.rounds):
     if a.eval_mode != "local" and st.submissions_left == 0:
         print(json.dumps({"stop": "platform submission budget exhausted"}), flush=True)
         break
+    if calibrated_bound and st.best_total_us and st.no_gain_rounds >= a.plateau:
+        efficiency = calibrated_bound / st.best_total_us
+        if a.roofline_target <= efficiency <= 1:
+            print(json.dumps({"stop": "calibrated roofline plateau", "efficiency": efficiency}), flush=True)
+            break
     due = (a.reflect_every and st.n_rounds > 0 and st.n_rounds % a.reflect_every == 0) or (st.no_gain_rounds > 0 and st.no_gain_rounds % a.plateau == 0)
     if due and st.n_rounds > 0:
         print(json.dumps({"reflect": reflect(cfg, ragent, st, a.timeout)}, ensure_ascii=False), flush=True)
-    rec = one_round(cfg, agents[i % len(agents)], st, margin=a.margin, plateau_n=a.plateau,
-                    timeout_s=a.timeout, eval_mode=a.eval_mode, branch_every=a.branch_every)
-    print(json.dumps({k: rec.get(k) for k in ("ts", "agent", "decision", "total_us", "backend", "points",
-                                               "from_insight", "predicted_total_us", "hypothesis")},
-                     ensure_ascii=False), flush=True)
-    if rec.get("agent_rc") in (124, 126, 127) or rec.get("status") in ("CANCELLED", "HARNESS_ERROR", "DriverError"):
-        raise SystemExit(f"search paused: {rec.get('reason')}")
+    if a.family:
+        from .beam import proposals
+        batch = proposals(cfg, st, agents, a.family, a.beam_width, a.plateau, a.timeout)
+    else:
+        batch = [(agents[i % len(agents)], None)]
+    if a.dispatch:
+        from .dispatch import proposal as dispatch_proposal
+        merged = dispatch_proposal(cfg, st)
+        if merged:
+            batch.append(("dispatch", merged))
+    for agent, proposal in batch:
+        if a.eval_mode != "local" and st.submissions_left == 0:
+            break
+        rec = one_round(cfg, agent, st, margin=a.margin, plateau_n=a.plateau,
+                        timeout_s=a.timeout, eval_mode=a.eval_mode, branch_every=a.branch_every, proposal=proposal)
+        print(json.dumps({k: rec.get(k) for k in ("ts", "agent", "decision", "total_us", "backend", "points",
+                                                   "from_insight", "predicted_total_us", "hypothesis")},
+                         ensure_ascii=False), flush=True)
+        if rec.get("agent_rc") in (124, 126, 127) or rec.get("status") in ("CANCELLED", "HARNESS_ERROR", "DriverError"):
+            raise SystemExit(f"search paused: {rec.get('reason')}")

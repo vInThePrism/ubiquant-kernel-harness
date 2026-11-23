@@ -1,7 +1,7 @@
 // @schedule
 // {
 //   "version": 1,
-//   "algorithm": {"family": "fused-gemm-bias-relu", "partition": "one CTA per output tile", "inputs": ["A", "W", "bias"], "steps": [{"op": "contract", "reads": ["A", "W"], "result": "acc"}, {"op": "map", "reads": ["acc", "bias"], "result": "biased"}, {"op": "map", "reads": ["biased"], "result": "out"}], "outputs": ["out"]},
+//   "algorithm": {"family": "fused-gemm-bias-relu", "partition": "one CTA per output tile", "inputs": ["A", "W", "bias"], "steps": [{"op": "contract", "reads": ["A", "W"], "result": "acc", "intrinsic": "fma_rn"}, {"op": "map", "reads": ["acc", "bias"], "result": "biased", "intrinsic": "add_rn"}, {"op": "map", "reads": ["biased"], "result": "out", "intrinsic": "relu"}], "outputs": ["out"]},
 //   "tile": [64, 64, 16],
 //   "block": [16, 16, 1],
 //   "roles": {"workers": 8},
@@ -19,12 +19,19 @@ constexpr int KH_SLOTS_A = 1;
 constexpr int KH_BYTES_A = 4352;
 constexpr int KH_SLOTS_W = 1;
 constexpr int KH_BYTES_W = 4352;
+#define KH_OP_acc(x,y,acc) __fmaf_rn((x),(y),(acc))
+#define KH_OP_biased(x,y) __fadd_rn((x),(y))
+#define KH_OP_out(x) fmaxf((x),0.f)
+#define KH_READY() __syncthreads()
+#define KH_REUSE() __syncthreads()
 // @end-schedule
 
 // 种子解：正确优先的 fp32 分块 GEMM（CUDA core FMA），供 agent 迭代。
 // C[B,M] = relu(A[B,N] @ W[M,N]^T + b[M])，全部 fp32 行主序。
 #include <cuda_runtime.h>
 
+// @cta-cycle A As
+// @cta-cycle W Ws
 namespace {
 constexpr int TM = KH_TILE_M, TN = KH_TILE_N, TK = KH_TILE_K;  // block tile
 constexpr int RM = TM / KH_BLOCK_Y, RN = TN / KH_BLOCK_X;             // 每线程 4x4，16x16 线程
@@ -50,7 +57,7 @@ __global__ void gemm_bias_relu(const float* __restrict__ A, const float* __restr
             int gc = col0 + m;
             Ws[k][m] = (gc < M && gk < N) ? W[(size_t)gc * N + gk] : 0.f;
         }
-        __syncthreads();
+        KH_READY();
 #pragma unroll
         for (int k = 0; k < TK; ++k) {
             float a[RM], w[RN];
@@ -61,9 +68,9 @@ __global__ void gemm_bias_relu(const float* __restrict__ A, const float* __restr
 #pragma unroll
             for (int i = 0; i < RM; ++i)
 #pragma unroll
-                for (int j = 0; j < RN; ++j) acc[i][j] = fmaf(a[i], w[j], acc[i][j]);
+                for (int j = 0; j < RN; ++j) acc[i][j] = KH_OP_acc(a[i], w[j], acc[i][j]);
         }
-        __syncthreads();
+        KH_REUSE();
     }
 #pragma unroll
     for (int i = 0; i < RM; ++i) {
@@ -73,7 +80,7 @@ __global__ void gemm_bias_relu(const float* __restrict__ A, const float* __restr
         for (int j = 0; j < RN; ++j) {
             int c = col0 + tx * RN + j;
             // @region epilogue
-            if (c < M) C[(size_t)r * M + c] = fmaxf(acc[i][j] + bias[c], 0.f);
+            if (c < M) C[(size_t)r * M + c] = KH_OP_out(KH_OP_biased(acc[i][j], bias[c]));
             // @end-region epilogue
         }
     }

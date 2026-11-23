@@ -9,7 +9,7 @@ from .digest import case_champions
 
 def measurement_scope(cfg, mode, repo, environment):
     """Local comparisons depend on the case generator, evaluator and actual device."""
-    files = [cfg.dir / "problem.toml", repo / "harness/loop/evaluation.py", repo / "harness/schedule.py"]
+    files = [cfg.dir / "problem.toml", cfg.dir / "scalar.ref", cfg.dir / "epilogue.ref", cfg.dir / "holdout.py", repo / "harness/loop/evaluation.py", repo / "harness/schedule.py"]
     if mode != "platform":
         files.extend([cfg.dir / "local.py", *sorted((repo / "harness/local").glob("*.py"))])
     if mode != "local":

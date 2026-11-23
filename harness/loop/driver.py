@@ -44,6 +44,7 @@ class ProblemCfg:
     base: float
     t_std_ms: float | None = None
     sanitizers: tuple[str, ...] = ()
+    profile_memory: bool = False
 
     @property
     def dir(self) -> Path:
@@ -142,15 +143,20 @@ def _git(*args: str) -> str:
     return subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True, check=True).stdout
 
 
-def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCfg, outputs: set[str], *, rounds=(), seed=None, candidate=None) -> int:
+def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCfg, outputs: set[str], *, rounds=(), seed=None, candidate=None, destinations=None) -> int:
     tpl = tomllib.loads((REPO / "harness/loop/agents.toml").read_text())[agent]["cmd"]
+    from .zoo import retrieve
+    hits = retrieve(REPO, cfg, seed or REPO / cfg.solution)
+    if hits:
+        prompt += "\nCross-problem measured kernels (transfer hypotheses only): " + str(hits)
     cmd = [c.replace("{prompt}", prompt) for c in tpl]
     log.parent.mkdir(parents=True, exist_ok=True)
     pd = cfg.dir.relative_to(REPO)
     inputs = ["AGENTS.md", "CLAUDE.md", cfg.solution, pd / "notes.md", pd / "insights.md",
-              pd / "wins_traps.md", pd / "problem.toml", pd / "local.py", pd / "scratch" / "profile_best.txt"]
+              pd / "wins_traps.md", pd / "scalar.ref", pd / "epilogue.ref", pd / "problem.toml", pd / "local.py", pd / "scratch" / "profile_best.txt"]
     if cfg.slug != "gemm-relu":
         inputs.append(Path("problems/gemm-relu/solution/solution").with_suffix(Path(cfg.solution).suffix))
+    inputs.extend(path for path, _ in hits)
     for directory in (REPO / "harness", cfg.dir / "spec"):
         inputs.extend(p.relative_to(REPO) for p in directory.rglob("*")
                       if p.is_file() and "__pycache__" not in p.parts)
@@ -171,7 +177,7 @@ def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCf
             inputs.append(f.relative_to(REPO))
     return session(REPO, inputs, outputs, cmd, timeout_s, log,
                    overrides={cfg.solution: seed} if seed else {},
-                   destinations={cfg.solution: candidate} if candidate else {})
+                   destinations=({cfg.solution: candidate, **(destinations or {})} if candidate else {}))
 
 
 def _json_tail(stdout: str) -> dict | None:
@@ -229,8 +235,22 @@ def local_profile(cfg, file, index, case):
     return data
 
 
-def archive_feedback(cfg, file, ts, scope, schedule, observations, mode, previous_cases=()):
-    feedback = collect_feedback(cfg, file, schedule, observations, mode, local_profile, previous_cases)
+def archive_feedback(cfg, file, ts, scope, schedule, observations, mode, previous_cases=(), parent_source=None, parent_evidence=None):
+    feedback = collect_feedback(cfg, file, schedule, observations, mode, local_profile, previous_cases, parent_source)
+    if cfg.profile_memory and "case_index" in feedback["profile"]:
+        cmd = [sys.executable, "-m", "harness.local.memory", "--problem", cfg.slug, "--file", str(file),
+               "--case-index", str(feedback["profile"]["case_index"])]
+        try:
+            with eval_lock(Path.home() / ".kernel-harness-gpu.lock"):
+                proc = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=620)
+            feedback["memory_trace"] = _json_tail(proc.stdout) or {"status": "unavailable", "detail": proc.stderr[-500:]}
+        except subprocess.TimeoutExpired:
+            feedback["memory_trace"] = {"status": "unavailable", "detail": "memory trace timeout"}
+    if parent_evidence and (REPO / parent_evidence).is_file():
+        previous = json.loads((REPO / parent_evidence).read_text()).get("feedback", {})
+        if parent_source and previous.get("source_sha") == hashlib.sha256(parent_source.read_bytes()).hexdigest():
+            from harness.profile.paired import resource_deltas
+            feedback["build_deltas"] = resource_deltas(previous["compiler"], feedback["compiler"])
     evidence = Path("archive/evidence") / cfg.slug / (ts + ".json")
     save_evidence(REPO / evidence, {"scope": scope, "observations": observations, "feedback": feedback})
     return str(evidence), compact(feedback)
@@ -281,6 +301,12 @@ def baseline(cfg: ProblemCfg, mode: str, st: State) -> None:
         lowered, schedule = lower(original, cfg.lang)
     except ScheduleError as exc:
         raise SystemExit(f"baseline schedule: {exc}")
+    if (cfg.dir / "scalar.ref").is_file():
+        from harness.map_ir import verify
+        lowered = verify(lowered, (cfg.dir / "scalar.ref").read_text().strip())
+    if "// @fp32 " in lowered:
+        from harness.fpcheck import check as check_fp
+        lowered = check_fp(lowered, (cfg.dir / "epilogue.ref").read_text().strip())
     if original != lowered:
         raise SystemExit(f"baseline parameters stale: python -m harness.preflight --check-only --file {sol} --emit {sol}")
     if not lint_file(cfg)["ok"]:
@@ -342,7 +368,7 @@ def current_session(rounds):
 
 
 def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_n: int,
-              timeout_s: int, eval_mode: str = "platform", branch_every: int = 3) -> dict:
+              timeout_s: int, eval_mode: str = "platform", branch_every: int = 3, proposal=None) -> dict:
     sol = REPO / cfg.solution
     incumbent = hashlib.sha256(sol.read_bytes()).hexdigest()
     report_path = cfg.dir / "round_report.md"
@@ -353,17 +379,21 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
     archive = REPO / "archive/candidates" / cfg.slug
     archive.mkdir(parents=True, exist_ok=True)
     candidate = archive / (ts + sol.suffix)
-    branch = choose_parent(st.recent, incumbent, archive, sol.suffix, branch_every)
-    seed = branch[1] if branch else sol
-    parent_sha = hashlib.sha256(seed.read_bytes()).hexdigest()
-    if branch:
-        row = branch[0]
-        prompt += (f"\n本轮从逐用例赢家 {row['ts']} 分支，工作区解已载入该版本。"
-                   f"该父代总耗时 {row['total_us']} μs。上面的 profile 属于当前总冠军。\n父代反馈：{row.get('feedback', '无')}\n")
-    rc = run_agent(agent, prompt, timeout_s, REPO / "logs" / f"{cfg.slug}-{ts}-{agent}.log", cfg,
-                   {cfg.solution, str(report_path.relative_to(REPO)), f"problems/{cfg.slug}/notes.md"},
-                   rounds=st.recent, seed=seed, candidate=candidate)
-    report = parse_report(report_path.read_text()) if report_path.exists() else {}
+    if proposal is None:
+        branch = choose_parent(st.recent, incumbent, archive, sol.suffix, branch_every)
+        seed = branch[1] if branch else sol
+        parent_sha = hashlib.sha256(seed.read_bytes()).hexdigest()
+        if branch:
+            row = branch[0]
+            prompt += (f"\n本轮从逐用例赢家 {row['ts']} 分支，工作区解已载入该版本。"
+                       f"该父代总耗时 {row['total_us']} μs。上面的 profile 属于当前总冠军。\n父代反馈：{row.get('feedback', '无')}\n")
+        rc = run_agent(agent, prompt, timeout_s, REPO / "logs" / f"{cfg.slug}-{ts}-{agent}.log", cfg,
+                       {cfg.solution, str(report_path.relative_to(REPO)), f"problems/{cfg.slug}/notes.md"},
+                       rounds=st.recent, seed=seed, candidate=candidate)
+        report = parse_report(report_path.read_text()) if report_path.exists() else {}
+    else:
+        ts, candidate, seed, rc, report = proposal
+        parent_sha = hashlib.sha256(seed.read_bytes()).hexdigest()
     rec: dict[str, Any] = {"ts": ts, "slug": cfg.slug, "agent": agent, "agent_rc": rc, **report}
 
     schedule = None
@@ -372,9 +402,16 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
         try:
             original = candidate.read_text()
             lowered, schedule = lower(original, cfg.lang, required=True)
+            ref = cfg.dir / "scalar.ref"
+            if ref.is_file():
+                from harness.map_ir import verify
+                lowered = verify(lowered, ref.read_text().strip())
+            if "// @fp32 " in lowered:
+                from harness.fpcheck import check as check_fp
+                lowered = check_fp(lowered, (cfg.dir / "epilogue.ref").read_text().strip())
             if lowered != original:
                 candidate.write_text(lowered)
-        except (ScheduleError, RecursionError, UnicodeError) as exc:
+        except (OSError, ValueError, SyntaxError, RecursionError, UnicodeError) as exc:
             schedule_error = str(exc)
     rec.update(mode=eval_mode, lang=cfg.lang, contest=cfg.contest, parent_sha=parent_sha,
                scope=st.scope, incumbent_sha=incumbent,
@@ -383,6 +420,9 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
         rec.update(decision="invalid", reason=f"agent rc={rc} or incomplete report")
     elif schedule_error:
         rec.update(decision="invalid", status="Schedule Error", reason=schedule_error)
+        if any(row.get("status") == "Schedule Error" and row.get("reason") == schedule_error for row in st.recent):
+            from .reducer import archive as save_regression
+            rec["regression"] = save_regression(REPO, cfg, candidate, schedule_error)
     elif not valid_prediction(report.get("predicted_total_us")):
         rec.update(decision="invalid", reason="missing finite positive prediction")
     elif not candidate.exists() or rec["candidate_sha"] == incumbent:
@@ -397,9 +437,9 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
         else:
             observations = []
             res = evaluate(cfg, candidate, eval_mode, st, margin, observations)
-            parent = next((r for r in reversed(st.recent) if r.get("candidate_sha") == incumbent and r.get("decision") == "keep"), {})
+            parent = next((r for r in reversed(st.recent) if r.get("candidate_sha") == parent_sha), {})
             rec["evidence"], rec["feedback"] = archive_feedback(
-                cfg, candidate, ts, st.scope, schedule, observations, eval_mode, parent.get("local_cases", []))
+                cfg, candidate, ts, st.scope, schedule, observations, eval_mode, parent.get("local_cases", []), seed, parent.get("evidence"))
             rec["local_cases"] = compact_cases(res.get("local_cases", res.get("cases") if res.get("backend") == "local" else []))
             rec.update({k: res.get(k) for k in ("status", "total_us", "points", "cases", "url", "backend",
                                                 "local_total_us", "submission_ids", "samples_us", "screen_decision", "paired_reference_us", "reason")})

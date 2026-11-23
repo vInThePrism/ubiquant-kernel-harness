@@ -43,7 +43,7 @@ def check_algorithm(algorithm):
     available = set(inputs)
     for i, step in enumerate(algorithm["steps"]):
         path = f"algorithm.steps[{i}]"
-        fields(step, "op reads result", path)
+        fields(step, "op reads result intrinsic" if "intrinsic" in step else "op reads result", path)
         require(step["op"] in ("map", "contract", "reduce", "gather", "scatter", "scan", "transpose", "dispatch", "custom"),
                 path + ".op", "unknown operation")
         reads, result = step["reads"], step["result"]
@@ -152,5 +152,43 @@ def lower(source, lang, *, required=False):
     constants, shared_bytes = validate(plan)
     generated = [f"constexpr int KH_{k} = {v};\n" if lang == "cuda" else f"KH_{k} = {v}\n"
                  for k, v in constants.items()]
+    if lang == "cuda":
+        definitions = {
+            "fma_rn": ("contract", 2, "(x,y,acc)", "__fmaf_rn((x),(y),(acc))"),
+            "add_rn": ("map", 2, "(x,y)", "__fadd_rn((x),(y))"),
+            "mul_rn": ("map", 2, "(x,y)", "__fmul_rn((x),(y))"),
+            "relu": ("map", 1, "(x)", "fmaxf((x),0.f)"),
+        }
+        for step in plan["algorithm"]["steps"]:
+            if "intrinsic" not in step:
+                continue
+            spec = definitions.get(step["intrinsic"]) if isinstance(step["intrinsic"], str) else None
+            require(spec and step["op"] == spec[0] and len(step["reads"]) == spec[1],
+                    step["result"], "intrinsic incompatible with operation or operand count")
+            generated.append(f"#define KH_OP_{step['result']}{spec[2]} {spec[3]}\n")
+        from .tma import lower_tma
+        try:
+            generated.extend(lower_tma(plan, "".join(lines[end + 1:])))
+        except ValueError as exc:
+            raise ScheduleError(str(exc)) from exc
+    if lang == "cuda" and "// @cta-cycle " in source:
+        body = "".join(lines[end + 1:])
+        declarations = re.findall(r"(?m)^\s*// @cta-cycle (\w+) (\w+)\s*$", body)
+        declared = {key for key, _ in declarations}
+        require(declared == set(plan["buffers"]), "cta-cycle", "bind each shared buffer to a source array")
+        code = re.sub(r"/\*.*?\*/|//[^\n]*", "", body, flags=re.S)
+        for key, array in declarations:
+            require(plan["buffers"][key]["copy"] == "sync" and
+                    all(e["scope"] == "cta" for e in plan["edges"] if e["buffer"] == key),
+                    key, "cta-cycle requires synchronous CTA copies")
+            accesses = list(re.finditer(r"\b" + re.escape(array) + r"(?:\s*\[[^;\n]*?\])+\s*(=)?", code))
+            writes = [m for m in accesses if m[1]]
+            reads = [m for m in accesses if not m[1] and writes and m.start() > writes[-1].end()]
+            require(writes and reads, key, "expected shared-array store and load")
+            ready = code[writes[-1].end():reads[0].start()]
+            release = code[reads[-1].end():]
+            require(re.search(r"(?m)^\s*KH_READY\(\);", ready), key, "missing ready before first shared read")
+            require(re.match(r"[^}]*}\s*KH_REUSE\(\);", release, re.S), key, "missing reuse after last reader")
+        generated.extend(["#define KH_READY() __syncthreads()\n", "#define KH_REUSE() __syncthreads()\n"])
     return "".join(lines[:params + 1] + generated + lines[end:]), {
         "plan": plan, "declared_shared_bytes": shared_bytes, "threads_per_cta": math.prod(plan["block"])}

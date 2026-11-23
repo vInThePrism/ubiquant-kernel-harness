@@ -13,6 +13,7 @@ import subprocess
 from collections import defaultdict
 
 METRICS = [
+    "sass__inst_executed_per_opcode",
     # 时间与规模
     "gpu__time_duration.sum", "launch__grid_size", "launch__block_size", "launch__waves_per_multiprocessor",
     # 第一阶段：SOL
@@ -61,8 +62,10 @@ STALL_MEANING = {
 def ncu_command(target_cmd: list[str], kernel_regex: str | None = None, launch_skip: int = 0,
                 launch_count: int | None = None, nvtx_range: str | None = None,
                 metrics=None) -> list[str]:
-    cmd = ["ncu", "--csv", "--page=raw", "--target-processes=all", "--replay-mode=kernel",
+    cmd = ["ncu", "--csv", "--page=raw", "--target-processes=all", "--kernel-name-base=mangled", "--replay-mode=kernel",
            "--print-units=base", f"--metrics={','.join(metrics or METRICS)}", f"--launch-skip={launch_skip}"]
+    if "sass__inst_executed_per_opcode" in (metrics or METRICS):
+        cmd.extend(["--print-metric-instances", "details"])
     if launch_count is not None:
         cmd.append(f"--launch-count={launch_count}")
     if nvtx_range:
@@ -95,6 +98,17 @@ def parse_csv(text: str) -> list[dict]:
                "context": d.get("Context"), "stream": d.get("Stream"), "grid": d.get("Grid Size"),
                "block": d.get("Block Size")}
         for h, u in zip(header, units):
+            if h.startswith("sass__inst_executed_per_opcode"):
+                raw = d.get(h, "")
+                counts = rec.setdefault("executed_opcodes", {})
+                for op, count in re.findall(r"\b([A-Z][A-Z0-9_]*)\s*[:=]\s*(\d[\d,]*)", raw):
+                    counts[op] = int(count.replace(",", ""))
+                op = re.search(r"[\[(]([A-Z][A-Z0-9_]*)[\])]", h)
+                if op and _num(raw) is not None:
+                    counts[op[1]] = int(_num(raw))
+                if not counts:
+                    rec["opcode_raw"] = raw[:4000]
+                continue
             if "__" in h:
                 x = _num(d.get(h, ""))
                 if x is not None:

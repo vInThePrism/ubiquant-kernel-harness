@@ -3,6 +3,9 @@
 参数绑定与平台一致（tensara engine/utils.py: cast_to_cute + cute.compile(solution, *parameters)）：
 张量用 from_dlpack(t, assumed_align=16)，标量原样传 Python 值，cute.compile 不带额外选项。
 编译目标由 CuTe DSL 自己按本机 GPU 决定（需要覆盖时用 CuTe DSL 的环境变量，而不是改这里）。"""
+from contextlib import chdir
+import subprocess
+from .compiler import sass_instructions
 import hashlib
 import importlib.util
 from pathlib import Path
@@ -16,7 +19,7 @@ class CandidateError(RuntimeError):
     """The submitted module or one of its JIT specializations could not compile."""
 
 
-def load_cute(src, arch):
+def load_cute(src, arch, *, inspect_binary=False):
     import torch
     import cutlass.cute as cute
     from cutlass.cute.runtime import from_dlpack
@@ -55,8 +58,27 @@ def load_cute(src, arch):
         key = tuple(signature)
         if key not in cache:
             try:
-                cache[key] = cute.compile(entry, *params)
-                feedback["specializations"].append({"signature": str(key), "status": "compiled"})
+                record = {"signature": str(key), "status": "compiled"}
+                if inspect_binary:
+                    directory = Path(work.name) / str(len(cache))
+                    directory.mkdir()
+                    with chdir(directory):
+                        cache[key] = cute.compile(entry, *params, options="--keep-cubin --keep-ptx")
+                    record["binaries"] = []
+                    for binary in directory.rglob("*.cubin"):
+                        data = {"sha256": hashlib.sha256(binary.read_bytes()).hexdigest()}
+                        try:
+                            dump = subprocess.run(["cuobjdump", "--dump-sass", str(binary)], capture_output=True,
+                                                  text=True, timeout=45, check=True)
+                            data["static_sites"] = sass_instructions(dump.stdout)
+                        except (OSError, subprocess.SubprocessError) as exc:
+                            data["detail"] = str(exc)
+                        record["binaries"].append(data)
+                    if any(b.get("static_sites") for b in record["binaries"]):
+                        feedback["sass"] = {"status": "collected", "scope": "per specialization"}
+                else:
+                    cache[key] = cute.compile(entry, *params)
+                feedback["specializations"].append(record)
             except Exception as exc:
                 feedback["specializations"].append({"signature": str(key), "status": "error", "message": str(exc)[-3000:]})
                 raise CandidateError(str(exc)) from exc

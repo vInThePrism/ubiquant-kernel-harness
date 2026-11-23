@@ -1,0 +1,4 @@
+contest = "local-only"
+lang = "cuda"
+solution = "problems/axpy-u32/solution/solution.cu"
+base = 1.0

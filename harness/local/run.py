@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 
 from .sanitizer import probe
+from .protocol import cache_buffer, clock_sample
 from .compiler import build_cuda, BuildError
 from .cute_backend import CandidateError, load_cute
 
@@ -69,72 +70,97 @@ def cuda_backend(src, arch):
     return prepare
 
 
-def check(prepare, spec, seeds=None) -> dict:
+def check(prepare, spec, seeds=None, holdout=None) -> dict:
     if seeds is None:
         seeds = [secrets.randbits(32) for _ in range(2)]
     if not spec.CASES:
         raise ValueError("empty performance case list")
     cases = list(getattr(spec, "CHECK_CASES", [])) + list(spec.CASES)
     results = []
-    for case in cases:
-        for s in seeds:
-            g = torch.Generator(device="cuda").manual_seed(s)
-            args, out_idx = spec.make_args(case, g)
-            ins = [a.clone() if isinstance(a, torch.Tensor) and i not in out_idx else None for i, a in enumerate(args)]
-            for i in out_idx:
-                args[i].fill_(float("nan") if args[i].is_floating_point() else 0)
-            # Freeze the oracle before any candidate-controlled preparation or launch.
-            exp = [value.clone() for value in spec.reference(args, case)]
-            if not out_idx or len(out_idx) != len(exp):
-                raise ValueError("output/reference arity mismatch")
-            fn, params = prepare(args)
-            ok, msg = True, ""
-            for call in range(2):
-                if call:
-                    # Reuse allocations with fresh values to exercise cached execution plans.
-                    fresh, fresh_out = spec.make_args(case, g)
-                    if fresh_out != out_idx:
-                        raise ValueError("unstable output signature")
-                    for i, original in enumerate(ins):
-                        if original is not None:
-                            args[i].copy_(fresh[i])
-                            original.copy_(fresh[i])
-                    for i in out_idx:
-                        args[i].fill_(float("nan") if args[i].is_floating_point() else 1)
-                    exp = [value.clone() for value in spec.reference(args, case)]
-                fn(*params)
-                torch.cuda.synchronize()
-                for i, expected in zip(out_idx, exp):
-                    passed, detail = spec.verify(args[i], expected)
-                    if not passed:
-                        ok, msg = False, f"call {call + 1}, output {i}: {detail}"
-                        break
+    workload = [(case, s, False) for case in cases for s in seeds]
+    if holdout:
+        workload.extend((case, s, True) for s in seeds for case in holdout.cases(s))
+    for case, s, hidden in workload:
+        g = torch.Generator(device="cuda").manual_seed(s)
+        args, out_idx = spec.make_args(case, g)
+        if hidden:
+            holdout.transform(args, case)
+        ins = [a.clone() if isinstance(a, torch.Tensor) and i not in out_idx else None for i, a in enumerate(args)]
+        for i in out_idx:
+            args[i].fill_(float("nan") if args[i].is_floating_point() else 0)
+        # Freeze the oracle before any candidate-controlled preparation or launch.
+        exp = [value.clone() for value in spec.reference(args, case)]
+        if not out_idx or len(out_idx) != len(exp):
+            raise ValueError("output/reference arity mismatch")
+        fn, params = prepare(args)
+        ok, msg = True, ""
+        for call in range(2):
+            if call:
+                # Reuse allocations with fresh values to exercise cached execution plans.
+                fresh, fresh_out = spec.make_args(case, g)
+                if hidden:
+                    holdout.transform(fresh, case)
+                if fresh_out != out_idx:
+                    raise ValueError("unstable output signature")
                 for i, original in enumerate(ins):
-                    if original is not None and not torch.equal(original, args[i]):
-                        ok, msg = False, f"call {call + 1}, input {i} modified"
-                        break
-                if not ok:
+                    if original is not None:
+                        args[i].copy_(fresh[i])
+                        original.copy_(fresh[i])
+                for i in out_idx:
+                    args[i].fill_(float("nan") if args[i].is_floating_point() else 1)
+                exp = [value.clone() for value in spec.reference(args, case)]
+            fn(*params)
+            torch.cuda.synchronize()
+            for i, expected in zip(out_idx, exp):
+                passed, detail = spec.verify(args[i], expected)
+                if not passed:
+                    ok, msg = False, f"call {call + 1}, output {i}: {detail}"
                     break
-            results.append({"case": spec.case_name(case), "seed": s, "ok": ok, "msg": msg})
+            for i, original in enumerate(ins):
+                if original is not None and not torch.equal(original, args[i]):
+                    ok, msg = False, f"call {call + 1}, input {i} modified"
+                    break
+            if not ok:
+                break
+        results.append({"case": spec.case_name(case), "seed": s, "holdout": case if hidden else None, "ok": ok, "msg": msg})
     return {"ok": all(r["ok"] for r in results), "cases": results}
 
 
 def bench(prepare, spec, iters: int = 100, warmup: int = 5) -> dict:
     """九坤 FAQ 口径：预热后同 shape 串行 iters 次，每次随机输入，取中位数，各用例求和。"""
     out = []
+    cache = os.getenv("HARNESS_CACHE", "platform")
+    eviction = cache_buffer(torch, cache)
+    clock = int(os.getenv("HARNESS_VERIFY_SM_MHZ", "0"))
+    uuid = os.getenv("CUDA_VISIBLE_DEVICES", "") if clock else ""
+    if clock and not uuid.startswith("GPU-"):
+        raise ValueError("clock verification requires a single visible GPU UUID")
     for case in spec.CASES:
         g = torch.Generator(device="cuda").manual_seed(7)
         args, out_idx = spec.make_args(case, g)
         fn, params = prepare(args)
+        baseline_allocated = torch.cuda.memory_allocated()
+        torch.cuda.reset_peak_memory_stats()
+        before_free = torch.cuda.mem_get_info()[0]
         for _ in range(warmup):
             fn(*params)
         torch.cuda.synchronize()
+        observed_workspace = max(0, before_free - torch.cuda.mem_get_info()[0])
+        warmup_peak = torch.cuda.max_memory_allocated()
+        clocks = []
         ts = []
         st, en = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
         for _ in range(iters):
             args, out_idx = spec.make_args(case, g)
             fn, params = prepare(args)
             torch.cuda.synchronize()
+            if eviction is not None:
+                eviction.fill_(1)
+            elif cache == "warm":
+                fn(*params)
+            if clock:
+                torch.cuda.synchronize()
+                clocks.append(clock_sample(uuid))
             st.record()
             for i in out_idx:
                 args[i].zero_()
@@ -142,8 +168,15 @@ def bench(prepare, spec, iters: int = 100, warmup: int = 5) -> dict:
             en.record()
             en.synchronize()
             ts.append(st.elapsed_time(en) * 1000.0)
+        if clock:
+            clocks.append(clock_sample(uuid))
+            if any(mhz != clock for mhz in clocks):
+                raise RuntimeError(f"SM clock departed from requested {clock} MHz: {min(clocks)}..{max(clocks)}")
         q = statistics.quantiles(ts, n=4)
-        out.append({"name": spec.case_name(case), "median_us": statistics.median(ts), "iqr_us": q[2] - q[0], "samples_us": ts})
+        out.append({"name": spec.case_name(case), "median_us": statistics.median(ts), "iqr_us": q[2] - q[0], "samples_us": ts, "cache": cache,
+                    "clock_samples_mhz": clocks, "torch_peak_bytes": warmup_peak,
+                    "warmup_torch_workspace_peak_bytes": warmup_peak - baseline_allocated,
+                    "warmup_device_retained_delta_bytes": observed_workspace})
     return {"cases": out, "total_us": sum(c["median_us"] for c in out)}
 
 
@@ -154,10 +187,11 @@ def once(prepare, spec, case_index=None, *, cases=None) -> None:
     for case in cases:
         g = torch.Generator(device="cuda").manual_seed(7)
         args, _ = spec.make_args(case, g)
-        fn, params = prepare(args)
-        with torch.cuda.nvtx.range("harness_solution"):
-            fn(*params)
-        torch.cuda.synchronize()
+        with torch.cuda.nvtx.range("harness_workspace"):
+            fn, params = prepare(args)
+            with torch.cuda.nvtx.range("harness_solution"):
+                fn(*params)
+            torch.cuda.synchronize()
 
 
 def main(argv=None):
@@ -178,6 +212,16 @@ def main(argv=None):
     if a.sanitize and a.mode not in ("all", "check"):
         ap.error("--sanitize requires all or check mode")
     spec = load_spec(a.problem)
+    if a.problem == "gemm-relu":
+        import re
+        boundary = re.search(r"(?m)^// @dispatch (B|M|N) (\d+)$", a.file.read_text())
+        if boundary:
+            axis, threshold = boundary[1], int(boundary[2])
+            allowed = {case[axis] for case in spec.CASES}
+            if threshold not in allowed:
+                ap.error("dispatch threshold outside measured dimensions")
+            spec.CHECK_CASES = list(spec.CHECK_CASES) + [
+                {**dict(B=33, N=65, M=37), axis: size} for size in (threshold-1, threshold, threshold+1)]
     lang = a.lang or {".cu": "cuda", ".py": "cute"}.get(a.file.suffix)
     if not lang:
         ap.error("specify --lang cuda or cute")
@@ -195,6 +239,7 @@ def main(argv=None):
     environment = {"device": props.name, "uuid": str(getattr(props, "uuid", "")),
                    "capability": [props.major, props.minor], "sm_count": props.multi_processor_count,
                    "torch": str(torch.__version__), "cuda": torch.version.cuda,
+                   "cache_policy": os.getenv("HARNESS_CACHE", "platform"), "verified_sm_mhz": os.getenv("HARNESS_VERIFY_SM_MHZ"),
                    "iterations": a.iters, "warmup": 5, "timing": "output-zero-and-solution"}
     if lang == "cuda":
         environment.update(arch=a.arch, nvcc=subprocess.check_output(["nvcc", "--version"], text=True).strip())
@@ -214,7 +259,13 @@ def main(argv=None):
             once(prepare, spec, a.case_index)
             return 0
         if a.mode in ("check", "all"):
-            res["check"] = check(prepare, spec, a.seed)
+            holdout_path = REPO / "problems" / a.problem / "holdout.py"
+            judge = None
+            if holdout_path.exists():
+                loader = importlib.util.spec_from_file_location("judge_holdout", holdout_path)
+                judge = importlib.util.module_from_spec(loader)
+                loader.loader.exec_module(judge)
+            res["check"] = check(prepare, spec, a.seed, judge)
             if not res["check"]["ok"]:
                 res["status"] = "Wrong Answer"
         if a.sanitize and res["status"] == "Accepted":

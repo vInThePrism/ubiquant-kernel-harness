@@ -46,3 +46,5 @@ conclusion_if_win: <一句话>
 conclusion_if_loss: <一句话>
 ```
 然后退出。不要提交 git，不要调用平台；评测和保留/回滚由驱动决定。
+
+局部代码还在生成时，可向 `python -m harness.seal --file {solution} --region epilogue --problem {slug}` 的 stdin 逐行写入含 prefix 字段的 JSON；每条快照会自动补全定界符并触发编译。
