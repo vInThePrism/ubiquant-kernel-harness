@@ -29,6 +29,13 @@ python -m harness.loop --problem gemm-relu --agent codex --rounds 10      # 或 
 - 练习赛自动提交；正式赛 `platform_exec` 会逐次要求你确认（自动化是否允许尚待主办方答复）。
 - 换模型只改 `harness/loop/agents.toml`；指令只有 `AGENTS.md` 一份。
 
+### 接入新题（全自动，不提交）
+
+```bash
+python -m harness.loop.init_problem https://competition.iquestlab.com/contests/<contest>/problems/<slug> --agent codex
+```
+用已登录的浏览器抓题面和起始代码到 `problems/<slug>/spec/`（gitignore），生成 `problem.toml`，由 agent 写 `notes.md` 与正确优先的种子解并通过 lint。只刷新题面：`python -m harness.platform_exec fetch URL`。
+
 ## A 轨：有 ncu 的 GPU 机（推荐）
 
 在 Hopper 机上（需要 nvcc、ncu、torch）：

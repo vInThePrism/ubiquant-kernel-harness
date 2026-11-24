@@ -150,3 +150,21 @@ def parse_run_panel(text: str) -> dict[str, Any]:
 def parse_submission_id(url_or_href: str) -> str | None:
     m = re.search(r"/submissions/([A-Za-z0-9_-]+)", url_or_href or "")
     return m.group(1) if m else None
+
+
+def parse_problem_url(url: str) -> tuple[str, str]:
+    """`.../contests/<contest>/problems/<slug>` → (contest, slug)。"""
+    m = re.search(r"/contests/([A-Za-z0-9_.-]+)/problems/([A-Za-z0-9_.-]+)", url)
+    if not m:
+        raise ValueError(f"不是题目网址：{url}")
+    return m.group(1), m.group(2)
+
+
+def parse_base_score(text: str) -> float | None:
+    """从题面文本里找基础分；找不到返回 None（由 agent 根据题面补全）。"""
+    for pat in (r"(?:基础分|基本分|满分|Base score|base score|Points?)\s*[:：]?\s*(\d{3,5})",
+                r"(\d{3,5})\s*(?:分|points?\b|pts\b)"):
+        m = re.search(pat, text)
+        if m:
+            return float(m.group(1))
+    return None

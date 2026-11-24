@@ -221,6 +221,15 @@ class PlatformExecutor:
                     "submission_id": sub_id, "url": detail_url})
         return res
 
+    def fetch_problem(self, contest: str, problem: str, lang: str) -> dict[str, Any]:
+        """读取题目页：题面文本、所选语言的起始代码和整页 HTML。不提交任何东西。"""
+        self.open_problem(contest, problem)
+        self.select_language(lang)
+        self.page.wait_for_timeout(1000)
+        starter = self.page.evaluate("() => window.monaco.editor.getModels()[0].getValue()")
+        return {"contest": contest, "problem": problem, "lang": lang, "url": self.page.url,
+                "statement": self.page.inner_text("main"), "starter": starter, "html": self.page.content()}
+
     def read_submission(self, sub_id: str) -> dict[str, Any]:
         url = f"{BASE_URL}/submissions/{sub_id}"
         self.page.goto(url, wait_until="domcontentloaded")

@@ -130,3 +130,45 @@ class TestParsers(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FetchProblemTest(unittest.TestCase):
+    def test_problem_url(self):
+        from harness.platform_exec import parse_problem_url
+        self.assertEqual(parse_problem_url("https://competition.iquestlab.com/contests/practice-2026-11-24/problems/matmul-swish"),
+                         ("practice-2026-11-24", "matmul-swish"))
+        with self.assertRaises(ValueError):
+            parse_problem_url("https://competition.iquestlab.com/submissions/abc")
+
+    def test_base_score(self):
+        from harness.platform_exec import parse_base_score
+        self.assertEqual(parse_base_score("Matmul Swish\\nBase score: 1500\n"), 1500.0)
+        self.assertEqual(parse_base_score("本题满分 1000 分"), 1000.0)
+        self.assertIsNone(parse_base_score("no score here, B=512"))
+
+    def test_fetch_to_repo_writes_spec_and_keeps_toml(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from harness.platform_exec import __main__ as cli
+
+        class FakeExecutor:
+            def __init__(self, *a, **k): pass
+            def __enter__(self): return self
+            def __exit__(self, *e): pass
+            def fetch_problem(self, contest, problem, lang):
+                return {"statement": "Matmul Swish\nBase score: 1500\n", "starter": "extern \"C\" void solution() {}\n",
+                        "html": "<html></html>", "url": "u"}
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(cli, "PlatformExecutor", FakeExecutor):
+            repo = Path(tmp)
+            out = cli.fetch_to_repo("practice-2026-11-24", "matmul-swish", "cuda", Path(tmp) / "p", True, repo)
+            d = repo / "problems/matmul-swish"
+            self.assertEqual(out["problem_toml"], "created")
+            self.assertIn('contest = "practice-2026-11-24"', (d / "problem.toml").read_text())
+            self.assertIn("base = 1500.0", (d / "problem.toml").read_text())
+            self.assertTrue((d / "spec/starter.cu").read_text().startswith("extern"))
+            (d / "problem.toml").write_text("edited")
+            out = cli.fetch_to_repo("practice-2026-11-24", "matmul-swish", "cuda", Path(tmp) / "p", True, repo)
+            self.assertEqual(out["problem_toml"], "kept")
+            self.assertEqual((d / "problem.toml").read_text(), "edited")
