@@ -25,4 +25,4 @@
 - `seeds/tma_pipeline.cu`：schedule v2 示例（warp 0 TMA producer + 8 个 FMA warp，3 stage，128B swizzle）。fp32 CUDA core，速度不是目标；可作为 fp16 拆分 + wgmma 版本的流水线骨架。本地仅编译和 NumPy 下标模拟，未上 GPU。
 
 ## 待人类确认
-- `wgmma`（需 sm_90a 编译目标）在平台 nvcc 上是否可用：用一次 Run 探测 `__CUDA_ARCH_FEAT_SM90_ALL`。
+- 平台编译产物是否含 sm_90a 特性：运行 `python -m harness.probe run --contest <slug> --problem <题>`（见 docs/CROSS_RUN.md §3），结果自动写入 docs/knowledge/facts.json。

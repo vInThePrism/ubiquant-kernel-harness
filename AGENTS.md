@@ -27,6 +27,8 @@
 | `python -m harness.profile --nvtx-range harness_solution -- python -m harness.local once --problem SLUG --file F` | （有 GPU 时）ncu 两阶段摘要：瓶颈类别、SOL%、资源、前 3 个 stall 原因 |
 | `python -m harness.evolve check --file F` | 运行由失败沉淀下来的验证规则（error 会在上 GPU 前拦下候选；preflight 也会跑） |
 | `python -m harness.evolve show ID` | 查看一个保留下来的失败：原样 kernel、父代、diff、评测器原文 |
+| `python -m harness.experience retrieve --problem SLUG` | 经验图检索：当前父代的血缘、试过未保留的分支、分 shape 的条件经验、失败、跨题迁移（驱动每轮已自动附在 prompt 里） |
+| `python -m harness.probe run --contest C --problem SLUG` | （人在本机运行）一次 Run 探测平台编译产物是否含 sm_90a 特性，结果写入 `docs/knowledge/facts.json` |
 | `harness/runlab/cuda_lab.cu` | Run 实验室模板：一次 Run 在真 H20 上测多个变体（主办方许可待确认，搜索循环不执行） |
 
 ## 怎么想（第一性原理）
@@ -34,6 +36,7 @@
 2. 读 `insights.md`（反思轮写的"证据 → 机制 → 排序假设"）和 `wins_traps.md`。编码轮从 insights 里选一条假设实现，并给出预测耗时；预测与实测的偏差会被统计，用来校正你对瓶颈的判断。
 3. 能借鉴成熟实现的结构（DeepGEMM、FlashAttention-3、CUTLASS 的 Hopper 设计思路）就借鉴，但代码必须自包含。
 4. 改动优先级：算法/精度方案 > 数据搬运（TMA、向量化、复用）> tensor core 路径（wgmma）> 流水线深度/tile > 启动参数。
-5. 写 warp 分工流水线时用 schedule v2（`docs/SCHEDULE_V2.md`）：声明角色、stage 和 buffer，同步协议由工具生成；不要手写 mbarrier / phase 位。
+5. prompt 里的「参考代际」是必须超越的版本，列出历代已验证的架构决策和适用条件（helped/hurt 的 shape）；这些决策可以推翻。「经验图检索」是实测记录，读源码和分 shape 结果再判断。`docs/knowledge/facts.json` 里 certified 的条目是平台探针实测的事实。
+6. 写 warp 分工流水线时用 schedule v2（`docs/SCHEDULE_V2.md`）：声明角色、stage 和 buffer，同步协议由工具生成；不要手写 mbarrier / phase 位。
 
 每轮的详细格式由驱动在指令里给出（模板：`harness/loop/round_prompt.md`）。整体设计见 `docs/ARCHITECTURE.md`、`docs/DUAL_TRACK.md`。
