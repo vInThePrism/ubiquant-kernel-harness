@@ -46,6 +46,7 @@ class ProblemCfg:
     sanitizers: tuple[str, ...] = ()
     profile_memory: bool = False
     evolve_agent: str | None = None   # draft a verifier rule from each novel failure (harness.evolve)
+    experience_budget: int = 1800     # tokens of experience-graph retrieval added to each coding prompt
 
     @property
     def dir(self) -> Path:
@@ -164,7 +165,10 @@ def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCf
         _, sch = lower((seed or REPO / cfg.solution).read_text(), cfg.lang)
     except (OSError, ValueError):
         sch = None
-    fails = related(REPO, cfg.slug, mechanisms(sch) if sch else set())
+    tags = mechanisms(sch) if sch else set()
+    prompt += cross_run_context(cfg, seed or REPO / cfg.solution, tags, inputs_out := [])
+    inputs.extend(inputs_out)
+    fails = related(REPO, cfg.slug, tags)
     if fails:
         prompt += ("\n失败语料（保留的具体 kernel、父代和 diff；读源码与 diff，不要只看原因）：\n" + "\n".join(
             f"- {f['path']}/ [{f['kind']}] {str(f['reason'])[:140]}" for f in fails))
@@ -191,6 +195,36 @@ def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCf
     return session(REPO, inputs, outputs, cmd, timeout_s, log,
                    overrides={cfg.solution: seed} if seed else {},
                    destinations=({cfg.solution: candidate, **(destinations or {})} if candidate else {}))
+
+
+def cross_run_context(cfg: ProblemCfg, parent: Path, tags: set, files: list) -> str:
+    """Reference generation (ForgeKernel-style) + experience-graph retrieval (KOPE-style), with the
+    concrete sources they cite added to the agent's workspace."""
+    import re
+    from harness import promote
+    from harness.experience import build as build_graph, retrieve
+    text = ""
+    ref = promote.context(REPO, cfg.slug)
+    if ref:
+        text += "\n\n" + ref
+        gens = promote.chain(REPO, cfg.slug)
+        files.append(Path(gens[-1]["kernel"]))
+    if cfg.experience_budget > 0:
+        try:
+            exp = retrieve(build_graph(REPO, ROUNDS_LOG), slug=cfg.slug, lang=cfg.lang,
+                           parent_sha=hashlib.sha256(parent.read_bytes()).hexdigest(), tags=tags,
+                           budget=cfg.experience_budget)
+        except (OSError, ValueError) as exc:
+            exp = f"(experience retrieval unavailable: {exc})"
+        if exp:
+            text += "\n\n" + exp
+            for rel in re.findall(r"源码: (\S+)", exp):
+                p = REPO / rel
+                files.extend(q.relative_to(REPO) for q in (p.iterdir() if p.is_dir() else [p]) if q.is_file())
+    facts = REPO / "docs/knowledge/facts.json"
+    if facts.is_file():
+        files.append(facts.relative_to(REPO))
+    return text
 
 
 def rule_findings(cfg: ProblemCfg, candidate: Path, schedule) -> list[dict]:
@@ -372,6 +406,10 @@ def baseline(cfg: ProblemCfg, mode: str, st: State) -> None:
     row["feedback"] = feedback
     row["local_cases"] = compact_cases(res.get("local_cases", res.get("cases") if mode == "local" else []))
     row["cases"] = compact_cases(row.get("cases"))
+    if row["decision"] == "keep":
+        from harness.promote import chain, promote
+        if not any(g.get("scope") == st.scope for g in chain(REPO, cfg.slug)):
+            row["reference"] = promote(REPO, cfg, row, archive / (ts + sol.suffix), schedule)
     st.recent.append(row)
     ROUNDS_LOG.parent.mkdir(exist_ok=True, parents=True)
     with ROUNDS_LOG.open("a") as f:
@@ -502,6 +540,8 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
             rec["tool_proposal"] = {k: state.get(k) for k in ("state", "rule_id", "gate_error", "detail")}
 
     if rec["decision"] == "keep":
+        from harness.promote import promote
+        rec["reference"] = promote(REPO, cfg, rec, candidate, schedule)
         shutil.copyfile(candidate, sol)
         st.best_local_us = rec.get("local_total_us")
         (cfg.dir / "scratch").mkdir(exist_ok=True)
