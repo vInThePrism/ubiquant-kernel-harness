@@ -7,8 +7,15 @@ from harness.schedule import lower
 
 def mechanisms(schedule):
     plan = schedule["plan"]
-    return {plan["algorithm"]["family"], *(b["copy"] for b in plan["buffers"].values()),
+    tags = {plan["algorithm"]["family"], *(b["copy"] for b in plan["buffers"].values()),
             *(s["op"] for s in plan["algorithm"]["steps"])}
+    for p in schedule.get("pipelines", {}).values():
+        tags |= {p["copy"], "pipeline", "warp-specialized"}
+    if schedule.get("reg_total"):
+        tags.add("setmaxnreg")
+    if schedule.get("named_barriers"):
+        tags.add("named-barrier")
+    return tags
 
 
 def retrieve(repo, cfg, seed, limit=3):

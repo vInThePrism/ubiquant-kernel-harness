@@ -31,5 +31,6 @@
 2. 读 `insights.md`（反思轮写的"证据 → 机制 → 排序假设"）和 `wins_traps.md`。编码轮从 insights 里选一条假设实现，并给出预测耗时；预测与实测的偏差会被统计，用来校正你对瓶颈的判断。
 3. 能借鉴成熟实现的结构（DeepGEMM、FlashAttention-3、CUTLASS 的 Hopper 设计思路）就借鉴，但代码必须自包含。
 4. 改动优先级：算法/精度方案 > 数据搬运（TMA、向量化、复用）> tensor core 路径（wgmma）> 流水线深度/tile > 启动参数。
+5. 写 warp 分工流水线时用 schedule v2（`docs/SCHEDULE_V2.md`）：声明角色、stage 和 buffer，同步协议由工具生成；不要手写 mbarrier / phase 位。
 
 每轮的详细格式由驱动在指令里给出（模板：`harness/loop/round_prompt.md`）。整体设计见 `docs/ARCHITECTURE.md`、`docs/DUAL_TRACK.md`。

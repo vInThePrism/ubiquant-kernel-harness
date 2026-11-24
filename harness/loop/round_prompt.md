@@ -23,6 +23,7 @@
 
 ## 生成与检查
 1. 在解文件的 `@schedule` 注释中提出变换。算法层描述有序数据流，调度层定义 tile、CTA、warp 分工和共享缓冲区。参考仓库 GEMM 种子格式。复用同一个 slot 的每个 reader 都需要 ready 和 reuse 边。直接编辑实现时同步更新声明。
+   - 需要 producer/consumer 流水线、warpgroup 寄存器重分配或具名 barrier 时，用 `"version": 2`（格式与生成的 helper 见 `docs/SCHEDULE_V2.md`，示例 `problems/gemm-relu/seeds/tma_pipeline.cu`）。只声明 stage 数和谁搬、谁算；mbarrier、phase 位、setmaxnreg、bar.sync 一律调用生成的 `KH_PIPE_*` / `KH_SETMAXNREG_*` / `KH_NBAR_*`，手写会被拒。preflight 输出的 `advisories` 给出盖住访存延迟所需的 stage 数，供参考。
 2. 写代码期间可多次调用 `python -m harness.preflight --check-only --file {solution}`。完成一个可编译的改动就运行 `python -m harness.preflight --file {solution} --problem {slug}`，读诊断、修正、再编译。CuTe 用 `--case-index N` 指定 specialization。改了 schedule 后用 `--check-only --emit {solution}` 同步生成的常量。
 3. 只写完局部片段时，在 /tmp 写含正确缩进的片段，加 `--region epilogue --fragment /tmp/fragment`。工具会把片段放回完整上下文并编译，诊断行号对应临时完整文件。工具缺失会报告 unavailable；保留这种覆盖边界。
 4. 优先看同一 candidate、case、launch 的观测。编译出的 opcode 和运行时计数器分别引用；对每个瓶颈假设写出替代解释与区分实验。

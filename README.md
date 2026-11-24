@@ -109,6 +109,7 @@ python -m harness.local check --problem gemm-relu --file problems/gemm-relu/solu
 | 讲义 | 可执行入口 | 反馈与覆盖 |
 |---|---|---|
 | 11–15、20–23 | `harness.schedule` | 题目参考与规格由驱动取哈希。候选声明算法数据流、tile、CTA、warp roles 和共享 buffer。检查定义先于使用、角色分配、读前就绪和覆盖前释放。生成 CUDA/CuTe 常量。 |
+| 13 | `harness.pipeline`（schedule v2） | 声明 warp/warpgroup 角色、寄存器重分配、N-stage pipeline 和具名 barrier。生成 full/empty mbarrier 协议、stage/phase 推导、TMA/cp.async 填充 helper、setmaxnreg 与 bar.sync 宏，并要求源码只用这些 helper。检查寄存器、smem 预算，按 Little 定律给出 stage 建议。协议由测试中的显式状态模型穷举验证。见 `docs/SCHEDULE_V2.md`。 |
 | 24–28 | `python -m harness.preflight` | 在编码会话内检查整个草稿或嵌回其原始上下文的具名片段。CUDA 使用 nvcc 和 ptxas，CuTe 使用真实参数的 JIT specialization。 |
 | 6、14、28、34 | `python -m harness.profile --json` | 按 launch 保存计数器、症状、竞争解释和区分实验。驱动在证据 JSON 上记录候选 SHA、case、设备及本次计时协议。 |
 | 24、28 | `python -m harness.loop --sanitize synccheck --sanitize racecheck` | 本地评测可在数值验证与计时之间运行两个检查器。检查题目提供的 CHECK_CASES，无边界用例时用首个性能用例。发现问题或缺少要求的工具时，该次结果不能晋级。 |

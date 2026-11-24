@@ -68,6 +68,17 @@ def compact(feedback):
     if schedule:
         alg = schedule["plan"]["algorithm"]
         lines.append(f"{alg['family']} / {alg['partition']}, declared shared={schedule['declared_shared_bytes']} B")
+        if schedule.get("pipelines") or schedule.get("reg_total"):
+            roles = ", ".join(f"{k}=w{r['warp0']}+{r['warps']}" + (f"@{r['regs']}r" if r["regs"] else "")
+                              for k, r in schedule["roles"].items())
+            pipes = ", ".join(f"{k}:{p['stages']}x{p['bytes_per_stage']}B {p['copy']} {p['producer']}->{p['consumer']}"
+                              for k, p in schedule["pipelines"].items())
+            lines.append(f"roles {roles}; pipelines {pipes or 'none'}; smem {schedule['total_shared_bytes']} B "
+                         f"x {schedule['ctas_per_sm']} CTA/SM; reg baseline {schedule['reg_baseline']}")
+        for adv in schedule.get("advisories", []):
+            lines.append(f"advisory {adv['pipeline']}: {adv['in_flight_bytes_per_sm']} B in flight/SM < "
+                         f"{adv['needed_bytes_per_sm']} B to hide HBM latency; consider >= {adv['suggested_min_stages']} stages "
+                         f"({adv['note']})")
     lines.append(f"compiler {build.get('tool', '')}: {build.get('status', 'JIT')}")
     if build.get("diagnostics") or build.get("status") == "error":
         lines.append(str(build.get("diagnostics") or build.get("log"))[:600])
