@@ -21,5 +21,8 @@
 ## 无效的思路（避免重复）
 - Triton 中在主循环里做 fp16 拆分：正确但更慢（2.91–3.06 ms），寄存器转换 + 重新写回 smem 抵消了 fp16 的速度。
 
+## 种子
+- `seeds/tma_pipeline.cu`：schedule v2 示例（warp 0 TMA producer + 8 个 FMA warp，3 stage，128B swizzle）。fp32 CUDA core，速度不是目标；可作为 fp16 拆分 + wgmma 版本的流水线骨架。本地仅编译和 NumPy 下标模拟，未上 GPU。
+
 ## 待人类确认
 - `wgmma`（需 sm_90a 编译目标）在平台 nvcc 上是否可用：用一次 Run 探测 `__CUDA_ARCH_FEAT_SM90_ALL`。

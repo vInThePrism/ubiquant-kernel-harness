@@ -23,7 +23,10 @@ def compose(paths, axis, threshold, incumbent):
     import json
     from harness.schedule import lower
     _, metadata = lower(incumbent.read_text(), "cuda", required=True)
-    plan = dict(metadata["plan"], buffers={}, edges=[])
+    # The wrapper owns no shared storage or roles of its own: drop v2 resources, keep plain warp counts.
+    plan = {k: v for k, v in metadata["plan"].items() if k not in ("pipelines", "named_barriers", "ctas_per_sm")}
+    plan.update(version=1, buffers={}, edges=[], roles={k: r if type(r) is int else r.get("warps", 4 * r.get("warpgroups", 0))
+                                             for k, r in plan["roles"].items()})
     algo = plan["algorithm"]
     plan["algorithm"] = dict(algo, family="shape-dispatch", partition=f"{axis} <= {threshold}",
                              steps=[dict(op="dispatch", reads=algo["inputs"], result="selected")], outputs=["selected"])

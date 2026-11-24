@@ -9,6 +9,9 @@ import json
 import math
 import re
 
+from harness.pipeline import (PipelineError, SMEM_PER_CTA_MAX, SMEM_PER_SM, SMEM_RESERVED_PER_CTA, advisories,
+                              bind, check_named_barriers, check_pipelines, generate, register_budget, role_layout)
+
 
 class ScheduleError(ValueError):
     pass
@@ -56,9 +59,22 @@ def check_algorithm(algorithm):
             "algorithm.outputs", "output must have a definition")
 
 
+V2_OPTIONAL = {"pipelines", "named_barriers", "ctas_per_sm"}
+
+
 def validate(plan):
-    fields(plan, "version algorithm tile block roles buffers edges", "schedule")
-    require(type(plan["version"]) is int and plan["version"] == 1, "version", "expected 1")
+    info = analyze(plan)
+    return info["constants"], info["shared_bytes"]
+
+
+def analyze(plan):
+    """Validate a v1/v2 plan; return constants, shared bytes and v2 derived structure."""
+    require(isinstance(plan, dict), "schedule", "expected an object")
+    version = plan.get("version")
+    require(type(version) is int and version in (1, 2), "version", "expected 1 or 2")
+    base = set("version algorithm tile block roles buffers edges".split())
+    require(base <= set(plan) <= (base | V2_OPTIONAL if version == 2 else base), "schedule",
+            "expected fields " + " ".join(sorted(base)) + (" [+ " + " ".join(sorted(V2_OPTIONAL)) + "]" if version == 2 else ""))
     check_algorithm(plan["algorithm"])
     for key in ("tile", "block"):
         v = plan[key]
@@ -66,10 +82,14 @@ def validate(plan):
     block = plan["block"]
     threads = math.prod(block)
     require(threads <= 1024 and block[2] <= 64, "block", "exceeds CUDA thread-block limits")
-    roles = plan["roles"]
-    require(isinstance(roles, dict) and roles and all(name(k) and positive(n) for k, n in roles.items()),
-            "roles", "expected named warp counts")
+    try:
+        layout = role_layout(plan["roles"], version)
+    except PipelineError as exc:
+        raise ScheduleError(str(exc)) from exc
+    roles = {k: r["warps"] for k, r in layout.items()}
     require(sum(roles.values()) == (threads + 31) // 32, "roles", "must partition all CTA warps")
+    ctas = plan.get("ctas_per_sm", 1)
+    require(positive(ctas) and ctas * threads <= 2048, "ctas_per_sm", "expected resident CTAs per SM within 2048 threads")
     buffers = plan["buffers"]
     require(isinstance(buffers, dict) and all(name(k) for k in buffers), "buffers", "expected named shared buffers")
     require(len({k.upper() for k in buffers}) == len(buffers), "buffers", "lowered constant names collide")
@@ -121,7 +141,23 @@ def validate(plan):
         required_edges.remove(identity)
     if required_edges:
         raise ScheduleError("edges: missing " + ", ".join("/".join(e) for e in sorted(required_edges)))
-    return constants, shared_bytes
+    try:
+        baseline, reg_total = register_budget(layout, threads, ctas)
+        pipes = check_pipelines(plan, layout)
+        bars = check_named_barriers(plan, layout)
+    except PipelineError as exc:
+        raise ScheduleError(str(exc)) from exc
+    pipeline_bytes = sum(p["dynamic_smem_bytes"] for p in pipes.values())
+    total = shared_bytes + pipeline_bytes
+    require(total <= SMEM_PER_CTA_MAX, "shared memory", f"declared {total} B exceeds the {SMEM_PER_CTA_MAX} B per-CTA limit")
+    require(ctas * (total + SMEM_RESERVED_PER_CTA) <= SMEM_PER_SM, "ctas_per_sm",
+            f"{ctas} CTA(s) x ({total} + {SMEM_RESERVED_PER_CTA}) B exceeds {SMEM_PER_SM} B per SM")
+    for key, p in pipes.items():
+        constants[f"STAGES_{key.upper()}"] = p["stages"]
+        constants[f"SMEM_{key.upper()}"] = p["dynamic_smem_bytes"]
+    return dict(constants=constants, shared_bytes=shared_bytes, total_shared_bytes=total, layout=layout,
+                pipelines=pipes, named_barriers=bars, reg_baseline=baseline, reg_total=reg_total,
+                ctas_per_sm=ctas, advisories=advisories(pipes, ctas), roles=roles)
 
 
 def lower(source, lang, *, required=False):
@@ -149,9 +185,21 @@ def lower(source, lang, *, required=False):
         plan = json.loads("".join(encoded), object_pairs_hook=unique_fields)
     except (ValueError, RecursionError) as e:
         raise ScheduleError(f"schedule JSON: {e}") from e
-    constants, shared_bytes = validate(plan)
-    generated = [f"constexpr int KH_{k} = {v};\n" if lang == "cuda" else f"KH_{k} = {v}\n"
+    info = analyze(plan)
+    constants, shared_bytes = info["constants"], info["shared_bytes"]
+    unused = "[[maybe_unused]] " if plan["version"] == 2 else ""
+    generated = [f"{unused}constexpr int KH_{k} = {v};\n" if lang == "cuda" else f"KH_{k} = {v}\n"
                  for k, v in constants.items()]
+    v2_managed = plan["version"] == 2 and (info["pipelines"] or info["named_barriers"] or info["reg_total"])
+    require(lang == "cuda" or not v2_managed, "schedule", "pipelines, named barriers and regs lower to CUDA only")
+    if lang == "cuda" and plan["version"] == 2:
+        generated += generate(plan, info["layout"], info["pipelines"], info["named_barriers"], info["reg_baseline"],
+                              math.prod(plan["block"]))
+        if v2_managed:
+            try:
+                bind("".join(lines[end + 1:]), info["layout"], info["pipelines"], info["named_barriers"])
+            except PipelineError as exc:
+                raise ScheduleError(str(exc)) from exc
     if lang == "cuda":
         definitions = {
             "fma_rn": ("contract", 2, "(x,y,acc)", "__fmaf_rn((x),(y),(acc))"),
@@ -190,5 +238,12 @@ def lower(source, lang, *, required=False):
             require(re.search(r"(?m)^\s*KH_READY\(\);", ready), key, "missing ready before first shared read")
             require(re.match(r"[^}]*}\s*KH_REUSE\(\);", release, re.S), key, "missing reuse after last reader")
         generated.extend(["#define KH_READY() __syncthreads()\n", "#define KH_REUSE() __syncthreads()\n"])
-    return "".join(lines[:params + 1] + generated + lines[end:]), {
-        "plan": plan, "declared_shared_bytes": shared_bytes, "threads_per_cta": math.prod(plan["block"])}
+    meta = {"plan": plan, "declared_shared_bytes": shared_bytes, "threads_per_cta": math.prod(plan["block"])}
+    if plan["version"] == 2:
+        meta.update(total_shared_bytes=info["total_shared_bytes"], ctas_per_sm=info["ctas_per_sm"],
+                    roles={k: {x: r[x] for x in ("warp0", "warps", "regs")} for k, r in info["layout"].items()},
+                    reg_baseline=info["reg_baseline"], reg_total=info["reg_total"],
+                    pipelines={k: {x: p[x] for x in ("stages", "producer", "consumer", "copy", "bytes_per_stage",
+                                                     "dynamic_smem_bytes")} for k, p in info["pipelines"].items()},
+                    named_barriers=info["named_barriers"], advisories=info["advisories"])
+    return "".join(lines[:params + 1] + generated + lines[end:]), meta
