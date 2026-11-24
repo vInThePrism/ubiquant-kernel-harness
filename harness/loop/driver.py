@@ -45,6 +45,7 @@ class ProblemCfg:
     t_std_ms: float | None = None
     sanitizers: tuple[str, ...] = ()
     profile_memory: bool = False
+    evolve_agent: str | None = None   # draft a verifier rule from each novel failure (harness.evolve)
 
     @property
     def dir(self) -> Path:
@@ -157,6 +158,18 @@ def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCf
     if cfg.slug != "gemm-relu":
         inputs.append(Path("problems/gemm-relu/solution/solution").with_suffix(Path(cfg.solution).suffix))
     inputs.extend(path for path, _ in hits)
+    from harness.evolve.corpus import related
+    from .zoo import mechanisms
+    try:
+        _, sch = lower((seed or REPO / cfg.solution).read_text(), cfg.lang)
+    except (OSError, ValueError):
+        sch = None
+    fails = related(REPO, cfg.slug, mechanisms(sch) if sch else set())
+    if fails:
+        prompt += ("\n失败语料（保留的具体 kernel、父代和 diff；读源码与 diff，不要只看原因）：\n" + "\n".join(
+            f"- {f['path']}/ [{f['kind']}] {str(f['reason'])[:140]}" for f in fails))
+        for f in fails:
+            inputs.extend(p.relative_to(REPO) for p in (REPO / f["path"]).iterdir() if p.is_file())
     for directory in (REPO / "harness", cfg.dir / "spec"):
         inputs.extend(p.relative_to(REPO) for p in directory.rglob("*")
                       if p.is_file() and "__pycache__" not in p.parts)
@@ -178,6 +191,24 @@ def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCf
     return session(REPO, inputs, outputs, cmd, timeout_s, log,
                    overrides={cfg.solution: seed} if seed else {},
                    destinations=({cfg.solution: candidate, **(destinations or {})} if candidate else {}))
+
+
+def rule_findings(cfg: ProblemCfg, candidate: Path, schedule) -> list[dict]:
+    """Active verifier rules (harness/rules/active) on the lowered candidate."""
+    from harness import rules
+    try:
+        return rules.run(candidate.read_text(), cfg.lang, (schedule or {}).get("plan"))
+    except Exception as exc:  # noqa: BLE001 - a broken rule must not stop the search
+        return [dict(rule="harness", severity="warning", line=0, message=f"rule engine failed: {exc}")]
+
+
+def record_failure(cfg: ProblemCfg, rec: dict, candidate: Path, parent: Path | None, schedule):
+    """Keep the concrete failing kernel (+ parent and diff) in archive/failures."""
+    from harness.evolve.corpus import record
+    try:
+        return record(REPO, cfg, rec, candidate, parent, schedule=schedule)
+    except OSError:
+        return None
 
 
 def _json_tail(stdout: str) -> dict | None:
@@ -432,8 +463,15 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
         rec.update(decision="duplicate", reason="source already measured in this evaluation scope")
     else:
         lr = lint_file(cfg, candidate)
+        findings = rule_findings(cfg, candidate, schedule) if lr.get("ok") else []
+        if findings:
+            rec["rule_findings"] = findings
+        errors = [f for f in findings if f["severity"] == "error"]
         if not lr.get("ok"):
             rec.update(decision="invalid", reason="lint", lint=lr.get("violations"))
+        elif errors:
+            rec.update(decision="invalid", status="Rule Error",
+                       reason=f"{errors[0]['rule']}: line {errors[0]['line']}: {errors[0]['message']}")
         else:
             observations = []
             res = evaluate(cfg, candidate, eval_mode, st, margin, observations)
@@ -448,6 +486,20 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
                 res, res.get("paired_reference_us", st.best_total_us), margin)
             if rec["decision"] == "invalid" and not rec.get("reason"):
                 rec["reason"] = res.get("status")
+            if findings:
+                rec["feedback"] += "\nrule warnings (static, unproven): " + "; ".join(
+                    f"{f['rule']} line {f['line']}: {f['message'][:160]}" for f in findings[:4])
+
+    failure = record_failure(cfg, rec, candidate, seed, schedule)
+    if failure:
+        rec["failure"], rec["failure_novel"] = failure
+        if cfg.evolve_agent and failure[1]:
+            from harness.evolve.propose import run as propose_rule
+            failure_id = f"{cfg.slug}/{rec['ts']}"
+            tpl = tomllib.loads((REPO / "harness/loop/agents.toml").read_text())[cfg.evolve_agent]["cmd"]
+            state = propose_rule(REPO, failure_id, tpl, timeout_s,
+                                 REPO / "logs" / f"evolve-{cfg.slug}-{rec['ts']}.log")
+            rec["tool_proposal"] = {k: state.get(k) for k in ("state", "rule_id", "gate_error", "detail")}
 
     if rec["decision"] == "keep":
         shutil.copyfile(candidate, sol)

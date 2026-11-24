@@ -19,6 +19,12 @@
 
 H20 的 tensor core 峰值被大幅削减（相对 H100），带宽却不低，所以**很多在 H100 上是计算受限的 kernel，在 H20 上依然计算受限，且拐点更低**。具体峰值（BF16/FP8/TF32/FP32）以 NVIDIA 官方数据为准，实现 profile 前查证后填入，不要凭记忆。
 
+## 编译器行为（2026-11-24 本地实测，nvcc 13.0.88 与 13.5）
+
+- `nvcc -arch=sm_90a` 会生成 sm_90a cubin，**同时**生成 compute_90 PTX 并交给 ptxas。wgmma、setmaxnreg 等 sm_90a 专有指令在 compute_90 上不合法，裸写会导致整个文件编译失败。必须放在 `#if defined(__CUDA_ARCH_FEAT_SM90_ALL)` 内（规则 `sm90a-asm-unguarded`）。
+- TMA（`cp.async.bulk.tensor`）和 mbarrier 在 compute_90 上合法，不需要 guard。
+- 平台的具体编译选项未知。如果平台用 `-arch=sm_90` 编译，guard 内的 wgmma 会被跳过，结果是错的而不是编译失败。需要在 Run 里探测 `__CUDA_ARCH_FEAT_SM90_ALL`（见 gemm-relu notes「待人类确认」）。
+
 ## 由实测得出的直接结论
 
 - 逐元素类题（GELU 等）总搬运量 / 4.02 TB/s 就是理论下限。练习赛 GELU：5 个用例共搬运约 1.376 GB → 下限约 342 μs；平台标程 383 μs；榜首约 430 μs。即**所有队都在带宽墙上，这类题拉不开差距**。

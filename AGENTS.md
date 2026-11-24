@@ -7,6 +7,7 @@
 - **只用 CUDA C++（nvcc 13.0.2）或 CuTe DSL（cutlass 4.3.5）。不用 Triton。**
 - CUDA：导出 `extern "C" void solution(...)`，参数为设备指针 + 尺寸；可 `cudaMalloc` 临时缓冲区（可跨调用复用，但**不得缓存输入或结果**）。
 - `#include` 只能用 CUDA/标准库自带头文件；**CUTLASS / CuTe C++ 头文件被拒**（已实测）。
+- wgmma、setmaxnreg 等 sm_90a 专有指令必须放在 `#if defined(__CUDA_ARCH_FEAT_SM90_ALL)` 内：nvcc 13 `-arch=sm_90a` 会同时生成 compute_90 PTX，裸写会编译失败（规则 `sm90a-asm-unguarded`）。
 
 ## 硬规则
 1. 只修改本轮指令指定的解文件、该题 `notes.md`、`round_report.md`、`scratch/`。其他一律不动。
@@ -24,6 +25,8 @@
 | `python -m harness.preflight --file FILE --problem SLUG` | 写代码期间检查 schedule、lower 常量并编译当前草稿；可检查具名局部片段。 |
 | `python -m harness.local all --problem SLUG --file F` | （有 GPU 时）本地编译 + 与平台一致的正确性检查 + 九坤口径计时 |
 | `python -m harness.profile --nvtx-range harness_solution -- python -m harness.local once --problem SLUG --file F` | （有 GPU 时）ncu 两阶段摘要：瓶颈类别、SOL%、资源、前 3 个 stall 原因 |
+| `python -m harness.evolve check --file F` | 运行由失败沉淀下来的验证规则（error 会在上 GPU 前拦下候选；preflight 也会跑） |
+| `python -m harness.evolve show ID` | 查看一个保留下来的失败：原样 kernel、父代、diff、评测器原文 |
 | `harness/runlab/cuda_lab.cu` | Run 实验室模板：一次 Run 在真 H20 上测多个变体（主办方许可待确认，搜索循环不执行） |
 
 ## 怎么想（第一性原理）

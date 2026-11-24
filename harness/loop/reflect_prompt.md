@@ -9,6 +9,7 @@
 
 ### 其他可读文件（需要时自己读，不要整段贴出）
 - 当前最优：`{solution}`；失败/持平候选的源码：`archive/candidates/{slug}/`（文件名=轮次时间戳）
+- 评测失败的具体 kernel、父代与 diff：`archive/failures/{slug}/`（`python -m harness.evolve list --slug {slug}`）。归纳原因时引用这些代码，不要只凭 reason 文本。
 - `{problem_dir}/notes.md`（题目事实与人类给的方向）、`{problem_dir}/wins_traps.md`、旧的 `{problem_dir}/insights.md`
 
 ### 逐形状冠军（脚本生成）

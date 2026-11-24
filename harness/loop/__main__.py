@@ -27,6 +27,9 @@ ap.add_argument("--family", action="append", help="one concurrent proposal per n
 ap.add_argument("--beam-width", type=int, default=3)
 ap.add_argument("--branch-every", type=int, default=3, help="fork a per-case winner every N proposals (0 disables)")
 ap.add_argument("--sanitize", action="append", choices=["racecheck", "synccheck"], help="check local edge cases before timing")
+ap.add_argument("--evolve", action="store_true",
+                help="after a novel failure, an agent drafts a verifier rule; it is gated, then waits for `harness.evolve accept`")
+ap.add_argument("--evolve-agent", help="agent for rule proposals (default: first --agent)")
 ap.add_argument("--max-submissions", type=int, help="platform calls per invocation including baseline and confirmations")
 a = ap.parse_args()
 if a.max_submissions is not None and a.max_submissions < 1:
@@ -85,6 +88,8 @@ if a.calibration:
         ap.error("calibration must match the local GPU and compute dtype and contain positive rates")
     calibrated_bound = bound(baseline_row["local_cases"], definition, cal)
 agents = a.agent.split(",")
+if a.evolve:
+    cfg.evolve_agent = a.evolve_agent or agents[0]
 ragent = a.reflect_agent or agents[0]
 for i in range(a.rounds):
     if a.eval_mode != "local" and st.submissions_left == 0:
