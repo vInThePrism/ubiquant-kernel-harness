@@ -58,10 +58,14 @@ def main(argv=None):
             if "// @fp32 " in source:
                 from harness.fpcheck import check
                 source = check(source, (problem_dir / "epilogue.ref").read_text().strip())
+        from harness import rules
         result.update(schedule=schedule, source_sha=hashlib.sha256(source.encode()).hexdigest(),
-                      region=a.region, lint=lint(source, lang))
+                      region=a.region, lint=lint(source, lang),
+                      rules=rules.run(source, lang, (schedule or {}).get("plan")))
         if not result["lint"]["ok"]:
             result["status"] = "lint_error"
+        elif any(f["severity"] == "error" for f in result["rules"]):
+            result["status"] = "rule_error"
         else:
             if a.emit:
                 a.emit.write_text(source)
