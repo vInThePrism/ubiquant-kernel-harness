@@ -1,0 +1,331 @@
+"""一键全自动：python -m harness.auto <比赛或题目网址> [--budget 100]
+
+1. 打开浏览器确认已登录（没登录就等你在窗口里登录，登录完自动继续）；
+2. 从比赛页/题目页找出本场全部题目，抓题面与起始代码；
+3. 让 agent 为每道新题写 notes.md 和正确优先的种子解（并行）；
+4. 每道题一个搜索驱动并行跑：agent 并行写代码，平台评测经全局锁串行；
+   全场共用 --budget 次提交，按未完成题目平均分配，某题达到 1.5 倍封顶或卡住后把名额让给其他题；
+5. 状态表写到 archive/auto_status.md，刷新最好成绩时弹 macOS 通知。
+
+可以随时关掉再双击启动：已有成绩不重测（不花名额），已用名额从 archive/platform_results.jsonl 统计。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import tomllib
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+RESULTS = REPO / "archive" / "platform_results.jsonl"
+STATUS = REPO / "archive" / "auto_status.md"
+LOGS = REPO / "logs"
+PRINT_LOCK = threading.Lock()
+
+
+def say(msg: str) -> None:
+    with PRINT_LOCK:
+        print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def notify(title: str, msg: str) -> None:
+    if sys.platform == "darwin" and shutil.which("osascript"):
+        safe = msg.replace('"', "'")
+        subprocess.run(["osascript", "-e", f'display notification "{safe}" with title "{title}"'],
+                       capture_output=True)
+
+
+def parse_url(url: str) -> tuple[str, str | None]:
+    m = re.search(r"/contests/([A-Za-z0-9_.-]+)(?:/problems/([A-Za-z0-9_.-]+))?", url)
+    if not m:
+        raise SystemExit(f"看不懂这个网址：{url}（需要 .../contests/<比赛>[/problems/<题目>]）")
+    return m.group(1), m.group(2)
+
+
+def pick_agents(choice: str) -> str:
+    if choice != "auto":
+        return choice
+    have = [a for a in ("codex", "claude") if shutil.which(a)]
+    if not have:
+        raise SystemExit("没找到 codex 或 claude 命令行。先安装并登录其中一个（npm i -g @openai/codex 或 Claude Code）。")
+    return have[0]  # 默认 codex 跑搜索，省 Claude 额度；两个都想用：--agent codex,claude
+
+
+# ---------- 名额与成绩（都从平台日志算，重启不丢） ----------
+
+def platform_rows(contest: str) -> list[dict]:
+    if not RESULTS.exists():
+        return []
+    rows = []
+    for line in RESULTS.read_text(encoding="utf-8").splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if r.get("contest") == contest and r.get("cmd") == "submit":
+            rows.append(r)
+    return rows
+
+
+def used(contest: str, slug: str | None = None) -> int:
+    return sum(1 for r in platform_rows(contest) if slug is None or r.get("problem") == slug)
+
+
+def best(contest: str, slug: str) -> dict:
+    ok = [r for r in platform_rows(contest) if r.get("problem") == slug and r.get("status") == "ACCEPTED"
+          and r.get("total_us")]
+    if not ok:
+        return {}
+    r = min(ok, key=lambda r: r["total_us"])
+    return {"total_us": r["total_us"], "points": max((x.get("points") or 0) for x in ok), "url": r.get("url")}
+
+
+def problem_cfg(slug: str) -> dict:
+    f = REPO / "problems" / slug / "problem.toml"
+    return tomllib.loads(f.read_text()) if f.exists() else {}
+
+
+def target_us(slug: str) -> float | None:
+    t = problem_cfg(slug).get("t_std_ms")
+    return t * 1000 / 1.5 if t else None  # 分数 min(1.5, T_std/T)：再快也不加分
+
+
+# ---------- 阶段 1：登录、找题、抓题面 ----------
+
+def discover_and_fetch(contest: str, hint: str | None, lang: str, only: list[str] | None) -> list[str]:
+    from harness.platform_exec.__main__ import fetch_to_repo
+    from harness.platform_exec.executor import PlatformExecutor
+    say("打开浏览器检查登录状态……")
+    with PlatformExecutor(headless=False) as ex:
+        user = ex.wait_login(contest, say=say)
+        say(f"已登录：{user}")
+        slugs = ex.list_problems(contest, hint)
+        if only:
+            slugs = [s for s in slugs if s in only]
+        if not slugs:
+            raise SystemExit("比赛页里没找到题目链接：确认比赛已开始，或直接给题目网址。")
+        say(f"本场题目：{', '.join(slugs)}")
+        for slug in slugs:
+            spec = REPO / "problems" / slug / "spec" / "problem.md"
+            stale = problem_cfg(slug).get("contest") not in (None, contest)
+            if spec.exists() and spec.stat().st_size > 200 and not stale:
+                continue
+            info = fetch_to_repo(contest, slug, lang, ex.profile_dir, False, REPO, ex=ex)
+            say(f"抓取题面 {slug}：{info['statement_chars']} 字，起始代码 {info['starter_lines']} 行")
+    return slugs
+
+
+# ---------- 阶段 2：并行写种子解 ----------
+
+def needs_seed(contest: str, slug: str) -> bool:
+    cfg = problem_cfg(slug)
+    sol = cfg.get("solution")
+    return not sol or not (REPO / sol).exists() or cfg.get("contest") != contest
+
+
+def seed_all(contest: str, slugs: list[str], agents: list[str], lang: str) -> list[str]:
+    todo = [s for s in slugs if needs_seed(contest, s)]
+    if not todo:
+        return slugs
+    say(f"agent 正在为 {', '.join(todo)} 写题目笔记和种子解（并行，每题几分钟）……")
+    failed: list[str] = []
+
+    def work(slug: str) -> None:
+        url = f"https://competition.iquestlab.com/contests/{contest}/problems/{slug}"
+        for agent in agents + [a for a in ("codex", "claude") if a not in agents and shutil.which(a)]:
+            log = LOGS / f"auto-seed-{slug}-{agent}.log"
+            with log.open("w") as f:
+                rc = subprocess.run([sys.executable, "-m", "harness.loop.init_problem", url, "--agent", agent,
+                                     "--lang", lang, "--skip-fetch"], cwd=REPO, stdout=f, stderr=subprocess.STDOUT).returncode
+            if rc == 0:
+                say(f"✓ {slug} 种子解就绪（{agent}）")
+                return
+            say(f"✗ {slug} 种子解失败（{agent}，日志 {log.relative_to(REPO)}），换一个 agent 再试")
+        failed.append(slug)
+
+    threads = [threading.Thread(target=work, args=(s,)) for s in todo]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if failed:
+        say(f"以下题目没能生成种子解，先跳过：{', '.join(failed)}")
+    return [s for s in slugs if s not in failed]
+
+
+# ---------- 阶段 3：多题并行搜索 + 共享名额 ----------
+
+class Runner:
+    def __init__(self, contest, slugs, budget, agents, rounds, parallel, lang):
+        self.contest, self.slugs, self.budget = contest, slugs, budget
+        self.agents, self.rounds, self.parallel, self.lang = agents, rounds, parallel, lang
+        self.procs: dict[str, tuple[subprocess.Popen, int, int]] = {}  # slug -> (proc, allowance, used_at_start)
+        self.done: dict[str, str] = {}
+        self.idle_launches: dict[str, int] = {s: 0 for s in slugs}
+        self.crashes: dict[str, int] = {s: 0 for s in slugs}
+        self.best_seen = {s: best(contest, s).get("total_us") for s in slugs}
+        self.start_rows = len(platform_rows(contest))
+
+    def outstanding(self) -> int:
+        return sum(max(0, allow - (used(self.contest, s) - start)) for s, (_, allow, start) in self.procs.items())
+
+    def available(self) -> int:
+        return self.budget - used(self.contest) - self.outstanding()
+
+    def reached(self, slug: str) -> bool:
+        t, b = target_us(slug), best(self.contest, slug).get("total_us")
+        return bool(t and b and b <= t)
+
+    def launch(self, slug: str, allowance: int) -> None:
+        cmd = [sys.executable, "-m", "harness.loop", "--problem", slug, "--agent", ",".join(self.agents),
+               "--rounds", str(self.rounds), "--max-submissions", str(allowance)]
+        if self.lang:
+            cmd += ["--lang", self.lang]
+        t = target_us(slug)
+        if t:
+            cmd += ["--target-us", f"{t:.3f}"]
+        log = (LOGS / f"auto-{slug}.log").open("a")
+        env = dict(os.environ, IQUEST_HEADLESS=os.environ.get("IQUEST_HEADLESS", "1"), PYTHONUNBUFFERED="1")
+        proc = subprocess.Popen(cmd, cwd=REPO, stdout=subprocess.PIPE, stderr=log, text=True, env=env,
+                                start_new_session=True)
+        self.procs[slug] = (proc, allowance, used(self.contest, slug))
+        threading.Thread(target=self.pump, args=(slug, proc, log), daemon=True).start()
+        say(f"▶ {slug}：开始搜索，本轮分到 {allowance} 次提交")
+
+    def pump(self, slug: str, proc: subprocess.Popen, log) -> None:
+        for line in proc.stdout:
+            log.write(line)
+            log.flush()
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if "decision" in r:
+                us = r.get("total_us")
+                say(f"  {slug} · 已用 {used(self.contest, slug)} 次 · {r.get('agent')} · {r.get('decision')}"
+                    f"{f' · {us:.1f} μs' if us else ''} · {(r.get('hypothesis') or '')[:50]}")
+            elif "stop" in r or "baseline" in r or "reflect" in r:
+                say(f"  {slug} · {json.dumps(r, ensure_ascii=False)[:120]}")
+            b = best(self.contest, slug)
+            if b.get("total_us") and (self.best_seen[slug] is None or b["total_us"] < self.best_seen[slug]):
+                self.best_seen[slug] = b["total_us"]
+                say(f"★ {slug} 新最好：{b['total_us']:.1f} μs，{b.get('points')} 分")
+                notify("九坤练习赛", f"{slug} 新最好 {b['total_us']:.1f} μs / {b.get('points')} 分")
+            self.write_status()
+
+    def reap(self) -> None:
+        for slug, (proc, allow, start) in list(self.procs.items()):
+            if proc.poll() is None:
+                continue
+            spent = used(self.contest, slug) - start
+            del self.procs[slug]
+            if self.reached(slug):
+                self.done[slug] = "达到 1.5 倍封顶"
+            elif spent == 0:
+                self.idle_launches[slug] += 1
+                if self.idle_launches[slug] >= 3:
+                    self.done[slug] = f"连续 3 次没交出东西，需要人看 logs/auto-{slug}.log"
+            else:
+                self.idle_launches[slug] = 0
+            if proc.returncode not in (0, None) and spent < allow:
+                self.crashes[slug] += 1
+                if self.crashes[slug] >= 6:
+                    self.done[slug] = f"驱动反复中断，看 logs/auto-{slug}.log 末尾"
+            say(f"■ {slug} 本轮结束：用了 {spent}/{allow} 次（退出码 {proc.returncode}）"
+                + (f"，标记完成：{self.done[slug]}" if slug in self.done else ""))
+            self.write_status()
+
+    def write_status(self) -> None:
+        lines = [f"# {self.contest} 自动搜索状态（{time.strftime('%m-%d %H:%M:%S')}）", "",
+                 f"已用提交 {used(self.contest)}/{self.budget}", "",
+                 "| 题目 | 最好总耗时 μs | 分数 | 1.5 倍封顶目标 μs | 已用提交 | 状态 |", "|---|---|---|---|---|---|"]
+        for s in self.slugs:
+            b, t = best(self.contest, s), target_us(s)
+            state = self.done.get(s) or ("搜索中" if s in self.procs else "排队")
+            lines.append(f"| {s} | {b.get('total_us', '—')} | {b.get('points', '—')} | "
+                         f"{f'{t:.1f}' if t else '—'} | {used(self.contest, s)} | {state} |")
+        STATUS.parent.mkdir(parents=True, exist_ok=True)
+        STATUS.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def run(self) -> None:
+        self.write_status()
+        while True:
+            self.reap()
+            waiting = [s for s in self.slugs if s not in self.done and s not in self.procs]
+            tail = [r.get("status") for r in platform_rows(self.contest)[self.start_rows:]][-3:]
+            if len(tail) == 3 and all(x == "HARNESS_ERROR" for x in tail):
+                say("连续 3 次提交都是 HARNESS_ERROR：网页自动化可能失效（页面改版或登录过期）。"
+                    "已停止，避免白白消耗名额。看 archive/platform_results.jsonl 最后几行的 error。")
+                notify("九坤练习赛", "网页自动化连续出错，已停止")
+                self.stop()
+                break
+            avail = self.available()
+            if avail <= 0 and not self.procs:
+                say("提交名额用完。")
+                break
+            if not waiting and not self.procs:
+                say("所有题目都已完成。")
+                break
+            # 已用名额少的题先跑
+            waiting.sort(key=lambda s: used(self.contest, s))
+            while waiting and len(self.procs) < self.parallel and avail > 0:
+                slug = waiting.pop(0)
+                share = max(1, avail // (len(waiting) + 1))
+                self.launch(slug, min(share, avail))
+                avail = self.available()
+            time.sleep(10)
+        self.write_status()
+
+    def stop(self) -> None:
+        for proc, _, _ in self.procs.values():
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m harness.auto")
+    ap.add_argument("url", help="比赛网址或其中任意一道题的网址")
+    ap.add_argument("--budget", type=int, default=100, help="整场共用的提交次数上限（含已用的）")
+    ap.add_argument("--agent", default="auto", help="codex / claude / codex,claude（轮流）；auto=装了哪个用哪个，优先 codex")
+    ap.add_argument("--lang", choices=["cuda", "cute"], default="cuda")
+    ap.add_argument("--parallel", type=int, default=3, help="同时搜索几道题（平台评测本身仍串行）")
+    ap.add_argument("--rounds", type=int, default=500)
+    ap.add_argument("--only", nargs="*", help="只做这些题（slug）")
+    a = ap.parse_args(argv)
+
+    contest, hint = parse_url(a.url)
+    agents = pick_agents(a.agent).split(",")
+    LOGS.mkdir(exist_ok=True)
+    if not contest.startswith("practice-"):
+        a.parallel = 1  # 正式赛每次提交要人工确认，只能一个一个来
+        say("这不是练习赛：每次提交都会在本窗口问你 y/N。")
+    say(f"比赛 {contest} · agent {','.join(agents)} · 总名额 {a.budget}（已用 {used(contest)}）")
+
+    slugs = discover_and_fetch(contest, hint, a.lang, a.only)
+    slugs = seed_all(contest, slugs, agents, a.lang)
+    if not slugs:
+        return 1
+    runner = Runner(contest, slugs, a.budget, agents, a.rounds, a.parallel, a.lang)
+    try:
+        runner.run()
+    except KeyboardInterrupt:
+        say("收到中断，停止所有搜索（成绩都已保存，下次双击继续）。")
+        runner.stop()
+    say(f"状态表：{STATUS.relative_to(REPO)}")
+    print(STATUS.read_text(encoding="utf-8"))
+    notify("九坤练习赛", "自动搜索结束，看 archive/auto_status.md")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -35,3 +35,9 @@ __pycache__/
 logs/
 archive/*.jsonl
 problems/*/solution/*.best
+
+# 一键模式本地文件
+.auto_url
+.auto_args
+archive/auto_status.md
+archive/candidates/

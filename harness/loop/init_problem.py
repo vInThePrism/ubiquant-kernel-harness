@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import tomllib
@@ -25,6 +26,12 @@ SEED_PROMPT = """读 AGENTS.md、{d}/spec/problem.md（平台题目页的文本�
 3) 若题面给出的基础分与 {d}/problem.toml 中的 base 不同，改正 base；若给出标程总耗时，加一行 t_std_ms（毫秒）。
 最后运行 python -m harness.lint --lang {lang} {solution}，error 必须清零。"""
 
+REFRESH_PROMPT = """{d} 下已有旧比赛留下的 notes.md 和 {solution}，但题面可能变了。读 AGENTS.md、{d}/spec/problem.md 和 {d}/spec/{starter}，只做下面几件事，然后退出：
+1) 按新题面重写 {d}/notes.md（同 init 要求：签名、布局、数学定义、shape、基础分与标程耗时、约束、待人类确认），用自己的话写。
+2) 若 {solution} 的签名或语义与新起始代码不一致，改成正确优先的实现；一致则保留。
+3) 核对 {d}/problem.toml 的 base；若题面给出标程总耗时，加一行 t_std_ms（毫秒）。
+最后运行 python -m harness.lint --lang {lang} {solution}，error 必须清零。"""
+
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m harness.loop.init_problem")
@@ -34,24 +41,38 @@ def main(argv=None) -> int:
     ap.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--refetch-only", action="store_true", help="只刷新 spec/，不调用 agent")
+    ap.add_argument("--skip-fetch", action="store_true", help="spec/ 已抓好（一键模式先串行抓题，再并行写种子）")
     args = ap.parse_args(argv)
 
     contest, slug = parse_problem_url(args.url)
-    fetched = fetch_to_repo(contest, slug, args.lang, args.profile, args.headless, REPO)
-    print(json.dumps(fetched, ensure_ascii=False))
+    if args.skip_fetch:
+        spec = REPO / "problems" / slug / "spec"
+        starter_file = spec / ("starter" + (".cu" if args.lang == "cuda" else ".py"))
+        fetched = {"statement_chars": len((spec / "problem.md").read_text()) if (spec / "problem.md").exists() else 0,
+                   "starter_lines": starter_file.read_text().count("\n") + 1 if starter_file.exists() else 0}
+    else:
+        fetched = fetch_to_repo(contest, slug, args.lang, args.profile, args.headless, REPO)
+        print(json.dumps(fetched, ensure_ascii=False))
     if fetched["statement_chars"] < 200 or fetched["starter_lines"] < 3:
         print("题面或起始代码几乎为空：确认已登录、比赛已开始，或打开 spec/page.html 检查页面。", file=sys.stderr)
         return 1
 
     d = f"problems/{slug}"
-    cfg = tomllib.loads((REPO / d / "problem.toml").read_text())
+    toml_path = REPO / d / "problem.toml"
+    cfg = tomllib.loads(toml_path.read_text())
     solution = cfg["solution"]
-    if args.refetch_only or (REPO / solution).exists():
+    refresh = cfg.get("contest") != contest
+    if refresh:  # 同名题出现在新一场练习赛：换比赛名、清掉旧标程耗时，让 agent 按新题面核对
+        text = re.sub(r'(?m)^contest\s*=.*$', f'contest = "{contest}"', toml_path.read_text())
+        text = re.sub(r'(?m)^t_std_ms\s*=.*\n?', "", text)
+        toml_path.write_text(text)
+    if args.refetch_only or ((REPO / solution).exists() and not refresh):
         print(f"保留已有解文件 {solution}", file=sys.stderr)
     else:
         tpl = tomllib.loads((REPO / "harness/loop/agents.toml").read_text())[args.agent]["cmd"]
         starter = "starter" + (".cu" if args.lang == "cuda" else ".py")
-        prompt = SEED_PROMPT.format(d=d, starter=starter, solution=solution, lang=args.lang)
+        tmpl = REFRESH_PROMPT if (REPO / solution).exists() else SEED_PROMPT
+        prompt = tmpl.format(d=d, starter=starter, solution=solution, lang=args.lang)
         rc = subprocess.run([c.replace("{prompt}", prompt) for c in tpl], cwd=REPO).returncode
         if rc or not (REPO / solution).exists():
             print(f"agent 退出码 {rc}，或没有写出 {solution}", file=sys.stderr)

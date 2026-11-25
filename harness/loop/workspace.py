@@ -22,6 +22,11 @@ def snapshot(root):
     return states
 
 
+def scratch_path(rel: str) -> bool:
+    parts = Path(rel).parts
+    return "scratch" in parts or "__pycache__" in parts or any(x.startswith(".") for x in parts)
+
+
 def session(repo, inputs, outputs, cmd, timeout, log, *, overrides=None, destinations=None):
     with tempfile.TemporaryDirectory(prefix="kernel-round-") as tmp:
         root = Path(tmp)
@@ -55,6 +60,8 @@ def session(repo, inputs, outputs, cmd, timeout, log, *, overrides=None, destina
                 proc.wait()
         after = snapshot(root)
         changed = {p for p in before.keys() | after.keys() if before.get(p) != after.get(p)}
+        # 草稿、缓存这类副产物不算越权，直接丢弃，不让一次多写的临时文件暂停整个搜索。
+        changed = {p for p in changed if not scratch_path(p)}
         if rc:
             return rc
         if changed - outputs or any(after.get(p, (None,))[0] != "file" for p in changed):

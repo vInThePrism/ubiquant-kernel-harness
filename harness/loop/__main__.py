@@ -28,6 +28,7 @@ ap.add_argument("--beam-width", type=int, default=3)
 ap.add_argument("--branch-every", type=int, default=3, help="fork a per-case winner every N proposals (0 disables)")
 ap.add_argument("--sanitize", action="append", choices=["racecheck", "synccheck"], help="check local edge cases before timing")
 ap.add_argument("--max-submissions", type=int, help="platform calls per invocation including baseline and confirmations")
+ap.add_argument("--target-us", type=float, help="总耗时达到该值即停（练习赛 1.5 倍封顶：t_std/1.5）")
 a = ap.parse_args()
 if a.max_submissions is not None and a.max_submissions < 1:
     ap.error("--max-submissions must be positive")
@@ -87,6 +88,9 @@ if a.calibration:
 agents = a.agent.split(",")
 ragent = a.reflect_agent or agents[0]
 for i in range(a.rounds):
+    if a.target_us and st.best_total_us and st.best_total_us <= a.target_us:
+        print(json.dumps({"stop": "target reached", "best_total_us": st.best_total_us}), flush=True)
+        break
     if a.eval_mode != "local" and st.submissions_left == 0:
         print(json.dumps({"stop": "platform submission budget exhausted"}), flush=True)
         break

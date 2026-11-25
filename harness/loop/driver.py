@@ -140,7 +140,9 @@ def update_wins_traps(path: Path, decision: str, report: dict, total_us: float |
 # ---------- 副作用部分 ----------
 
 def _git(*args: str) -> str:
-    return subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True, check=True).stdout
+    # 一键模式下多道题的驱动并行运行，git index 必须串行使用。
+    with eval_lock(REPO / ".git" / "harness-git.lock", timeout_s=600):
+        return subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True, check=True).stdout
 
 
 def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCfg, outputs: set[str], *, rounds=(), seed=None, candidate=None, destinations=None) -> int:
@@ -293,6 +295,22 @@ def compact_cases(cases):
     return [{k: v for k, v in case.items() if k != "samples_us"} for case in cases or []]
 
 
+def reuse_platform_baseline(cfg: ProblemCfg, st: State, sha: str, schedule) -> bool:
+    """平台就是最终评测：同一源码在同一比赛已有成绩时不再花提交名额重测。"""
+    prior = [r for r in st.recent if r.get("candidate_sha") == sha and r.get("slug") == cfg.slug
+             and r.get("contest") == cfg.contest and r.get("mode") == "platform"
+             and str(r.get("status")).upper() == "ACCEPTED" and r.get("total_us")]
+    if not prior:
+        return False
+    row = min(prior, key=lambda r: r["total_us"])
+    st.scope = measurement_scope(cfg, "platform", REPO, None)
+    st.n_rounds = sum(r.get("change_class") != "baseline" for r in st.recent)
+    st.no_gain_rounds = 0
+    st.best_total_us, st.best_points, st.best_local_us = row["total_us"], row.get("points"), None
+    print(json.dumps({"baseline": "reused", "total_us": row["total_us"], "points": row.get("points")}), flush=True)
+    return True
+
+
 def baseline(cfg: ProblemCfg, mode: str, st: State) -> None:
     """Measure the actual checked-out parent when starting a search (also after switching GPUs)."""
     sol = REPO / cfg.solution
@@ -312,6 +330,9 @@ def baseline(cfg: ProblemCfg, mode: str, st: State) -> None:
     if not lint_file(cfg)["ok"]:
         raise SystemExit("baseline failed lint")
     observations = []
+    sha = hashlib.sha256(sol.read_bytes()).hexdigest()
+    if mode == "platform" and reuse_platform_baseline(cfg, st, sha, schedule):
+        return
     initial = State(submissions_left=st.submissions_left)
     res = evaluate(cfg, sol, mode, initial, 0, observations)
     st.submissions_left = initial.submissions_left

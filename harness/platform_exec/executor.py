@@ -24,6 +24,16 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_LOG = REPO_ROOT / "archive" / "platform_results.jsonl"
 DEFAULT_PROFILE = Path(os.environ.get("IQUEST_PROFILE_DIR", Path.home() / ".iquest-playwright-profile"))
 DEFAULT_LOCK = Path(os.environ.get("IQUEST_LOCK_FILE", Path.home() / ".iquest-eval.lock"))
+# 一键模式登录后用无头浏览器，避免评测时不停弹窗；设 IQUEST_HEADLESS=0 可看到浏览器。
+DEFAULT_HEADLESS = os.environ.get("IQUEST_HEADLESS", "0") == "1"
+_PROBLEM_LINK_JS = """(contest) => [...new Set([...document.querySelectorAll('a[href]')]
+    .map(a => a.getAttribute('href'))
+    .map(h => { const m = h && h.match(new RegExp('/contests/' + contest + '/problems/([A-Za-z0-9_.-]+)')); return m && m[1]; })
+    .filter(Boolean))]"""
+_SESSION_JS = """() => { const el = document.getElementById('__NEXT_DATA__');
+    if (!el) return null;
+    try { const p = JSON.parse(el.textContent).props.pageProps; return p.session && p.session.user ? p.session.user.username || p.session.user.name || 'user' : null; }
+    catch (e) { return null; } }"""
 
 LANG_LABEL = {"cuda": "CUDA C++", "triton": "Triton", "cute": "CuTe DSL"}
 
@@ -66,8 +76,21 @@ def beijing_now() -> _dt.datetime:
     return _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=8))).replace(tzinfo=None)
 
 
+def same_source(shown: str, code: str) -> bool:
+    """详情页源码与候选是否一致：忽略空白；页面若带行号，退化为首尾片段比对。"""
+    a, b = "".join(shown.split()), "".join(code.split())
+    if not a or not b:
+        return False
+    if a == b or b in a:
+        return True
+    k = min(300, len(b) // 3)
+    return b[:k] in a and b[-k:] in a
+
+
 class PlatformExecutor:
-    def __init__(self, profile_dir: Path = DEFAULT_PROFILE, headless: bool = False, slow_mo: int = 0):
+    def __init__(self, profile_dir: Path = DEFAULT_PROFILE, headless: bool | None = None, slow_mo: int = 0):
+        if headless is None:
+            headless = DEFAULT_HEADLESS
         self.profile_dir = Path(profile_dir)
         self.headless = headless
         self.slow_mo = slow_mo
@@ -83,6 +106,7 @@ class PlatformExecutor:
         self._ctx = self._pw.chromium.launch_persistent_context(
             str(self.profile_dir), headless=self.headless, slow_mo=self.slow_mo,
             viewport={"width": 1440, "height": 900},
+            timezone_id="Asia/Shanghai",  # 页面时间按北京时间渲染，和 beijing_now() 可比
         )
         self.page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
         return self
@@ -104,6 +128,56 @@ class PlatformExecutor:
         )
         if "/login" in self.page.url or "signin" in self.page.url:
             raise PlatformError("未登录：请先运行 `python -m harness.platform_exec login` 手动登录")
+
+    def logged_in_user(self) -> str | None:
+        """从 Next.js 的 __NEXT_DATA__ 读当前会话用户名；未登录返回 None。"""
+        try:
+            return self.page.evaluate(_SESSION_JS)
+        except Exception:
+            return None
+
+    def list_problems(self, contest: str, hint: str | None = None) -> list[str]:
+        """比赛内全部题目 slug：先看比赛页，再看题目页侧栏（页面里互相有链接）。"""
+        found: list[str] = []
+        urls = [f"{BASE_URL}/contests/{contest}"]
+        if hint:
+            urls.append(self.problem_url(contest, hint))
+        for url in urls:
+            self.page.goto(url, wait_until="domcontentloaded")
+            for _ in range(20):
+                slugs = self.page.evaluate(_PROBLEM_LINK_JS, contest)
+                if slugs:
+                    break
+                self.page.wait_for_timeout(1000)
+            found += [s for s in slugs if s not in found]
+        if hint and hint not in found:
+            found.append(hint)
+        return found
+
+    def wait_login(self, contest: str, timeout_s: float = 900, say=print) -> str:
+        """已登录直接返回用户名；否则在当前窗口等用户登录（不打断 GitHub 授权页）。"""
+        self.page.goto(f"{BASE_URL}/contests/{contest}", wait_until="domcontentloaded")
+        self.page.wait_for_timeout(1500)
+        user = self.logged_in_user()
+        if user:
+            return user
+        say("请在弹出的浏览器窗口里点 Sign in，用 GitHub 登录。登录成功后会自动继续。")
+        start = time.time()
+        while time.time() - start < timeout_s:
+            time.sleep(3)
+            url = self.page.url
+            if BASE_URL.split("//")[1] in url and "login" not in url and "signin" not in url:
+                user = self.logged_in_user()
+                if not user:  # 回到站点后页面可能未刷新会话
+                    try:
+                        self.page.reload(wait_until="domcontentloaded")
+                        self.page.wait_for_timeout(1500)
+                        user = self.logged_in_user()
+                    except Exception:
+                        pass
+                if user:
+                    return user
+        raise PlatformError("等待登录超时")
 
     def select_language(self, lang: str) -> None:
         target = LANG_LABEL[lang]
@@ -179,7 +253,22 @@ class PlatformExecutor:
         summary = parsers.parse_submission_list_item(link.inner_text())
         return href, summary
 
+    def _fresh_latest(self, contest: str, problem: str) -> tuple[str | None, dict[str, Any]]:
+        """在新标签页重新打开题目页读最新提交，避免读到缓存的列表。"""
+        main = self.page
+        self.page = self._ctx.new_page()
+        try:
+            self.open_problem(contest, problem)
+            try:
+                return self.latest_submission()
+            except Exception:
+                return None, {}
+        finally:
+            self.page.close()
+            self.page = main
+
     def submit(self, contest: str, problem: str, lang: str, code: str, timeout_s: float = 900) -> dict[str, Any]:
+        prev_href = self._fresh_latest(contest, problem)[0]
         self.open_problem(contest, problem)
         self.select_language(lang)
         self.set_code(code)
@@ -192,15 +281,21 @@ class PlatformExecutor:
             if "EVALUATION_IN_PROGRESS" in str(e):
                 raise
             # 面板识别失败时仍尝试从提交列表读取
-        href, summary = self.latest_submission()
+        # 提交列表可能滞后：轮询直到出现一条不同于提交前最新一条、且不早于本次提交的记录。
+        href = summary = None
+        start = time.time()
+        while time.time() - start < 180:
+            href, summary = self._fresh_latest(contest, problem)
+            ts = (summary or {}).get("submitted_at_beijing")
+            fresh_time = not ts or _dt.datetime.strptime(ts, "%Y-%m-%d %H:%M:%S") >= t0 - _dt.timedelta(seconds=120)
+            if href and href != prev_href and fresh_time:
+                break
+            time.sleep(5)
+        else:
+            raise PlatformError(f"提交后 180s 内提交列表没有出现新记录（最新 {href}，提交前 {prev_href}）")
         sub_id = parsers.parse_submission_id(href or "")
         if not sub_id:
             raise PlatformError("找不到提交记录链接")
-        ts = summary.get("submitted_at_beijing")
-        if ts:
-            when = _dt.datetime.strptime(ts, "%Y-%m-%d %H:%M:%S")
-            if when < t0 - _dt.timedelta(seconds=120):
-                raise PlatformError(f"最新提交时间 {ts} 早于本次提交 {t0:%H:%M:%S}，可能未成功提交")
         detail_url = f"{BASE_URL}/submissions/{sub_id}"
         self.page.goto(detail_url, wait_until="domcontentloaded")
         # 详情页可能仍在评测中，轮询直到出现终态
@@ -215,7 +310,7 @@ class PlatformExecutor:
         # The newest row may still belong to a previous job; only credit the displayed source.
         shown = text.partition("Submitted code")[2].strip()
         shown = shown.removeprefix("Copy code").strip()
-        if res.get("status") == "ACCEPTED" and shown != code.strip():
+        if res.get("status") == "ACCEPTED" and not same_source(shown, code):
             raise PlatformError("提交详情源码与候选不一致或无法读取，结果未计入")
         res.update({"kind": "submit", "contest": contest, "problem": problem, "lang": lang,
                     "submission_id": sub_id, "url": detail_url})

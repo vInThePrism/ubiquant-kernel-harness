@@ -11,7 +11,7 @@ import sys
 import time
 from pathlib import Path
 
-from .executor import (DEFAULT_LOG, DEFAULT_PROFILE, BASE_URL, PlatformError,
+from .executor import (DEFAULT_LOG, DEFAULT_PROFILE, DEFAULT_HEADLESS, BASE_URL, PlatformError,
                        PlatformExecutor, append_log, eval_lock)
 
 
@@ -21,10 +21,14 @@ def needs_confirm(contest: str, confirm_flag: bool) -> bool:
 
 
 def fetch_to_repo(contest: str, problem: str, lang: str, profile: Path, headless: bool,
-                  repo: Path = Path(__file__).resolve().parents[2]) -> dict:
-    """抓题面写入 problems/<slug>/spec/（gitignore），并在缺失时生成 problem.toml 与目录骨架。"""
+                  repo: Path = Path(__file__).resolve().parents[2], ex: PlatformExecutor | None = None) -> dict:
+    """抓题面写入 problems/<slug>/spec/（gitignore），并在缺失时生成 problem.toml 与目录骨架。
+    传入已打开的 ex 时复用同一个浏览器（一键模式一次登录抓全部题）。"""
     from .parsers import parse_base_score
-    with PlatformExecutor(profile, headless=headless) as ex:
+    if ex is None:
+        with PlatformExecutor(profile, headless=headless) as own:
+            page = own.fetch_problem(contest, problem, lang)
+    else:
         page = ex.fetch_problem(contest, problem, lang)
     d = repo / "problems" / problem
     for sub in ("spec", "solution", "scratch"):
@@ -52,6 +56,7 @@ def main(argv=None) -> int:
 
     p_login = sub.add_parser("login", help="打开浏览器，手动用 GitHub 登录一次")
     p_login.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
+    p_login.add_argument("--contest", default="", help="登录后打开的比赛（可省略）")
 
     for name in ("run", "submit"):
         p = sub.add_parser(name)
@@ -61,13 +66,13 @@ def main(argv=None) -> int:
         p.add_argument("--file", type=Path, required=True)
         p.add_argument("--note", default="", help="写入日志的备注（如变体名）")
         p.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
-        p.add_argument("--headless", action="store_true")
+        p.add_argument("--headless", action="store_true", default=DEFAULT_HEADLESS)
         p.add_argument("--timeout", type=float, default=900)
         p.add_argument("--log", type=Path, default=DEFAULT_LOG)
     p_read = sub.add_parser("read", help="读取某个提交详情")
     p_read.add_argument("submission_id")
     p_read.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
-    p_read.add_argument("--headless", action="store_true")
+    p_read.add_argument("--headless", action="store_true", default=DEFAULT_HEADLESS)
 
     p_fetch = sub.add_parser("fetch", help="抓取题面与起始代码到 problems/<slug>/spec/（不提交）")
     p_fetch.add_argument("url", nargs="?", help="题目网址，如 https://.../contests/<contest>/problems/<slug>")
@@ -75,7 +80,7 @@ def main(argv=None) -> int:
     p_fetch.add_argument("--problem")
     p_fetch.add_argument("--lang", choices=["cuda", "cute"], default="cuda")
     p_fetch.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
-    p_fetch.add_argument("--headless", action="store_true")
+    p_fetch.add_argument("--headless", action="store_true", default=DEFAULT_HEADLESS)
 
     args = ap.parse_args(argv)
 
@@ -89,9 +94,8 @@ def main(argv=None) -> int:
 
     if args.cmd == "login":
         with PlatformExecutor(args.profile, headless=False) as ex:
-            ex.page.goto(BASE_URL)
-            print("请在打开的浏览器里用 GitHub 登录，完成后回到终端按回车。", file=sys.stderr)
-            input()
+            user = ex.wait_login(args.contest, say=lambda m: print(m, file=sys.stderr))
+        print(json.dumps({"status": "LOGGED_IN", "user": user}))
         return 0
 
     if args.cmd == "read":

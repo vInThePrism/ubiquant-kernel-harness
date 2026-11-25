@@ -5,6 +5,19 @@
 > 状态：CUDA 本地评测、profile 和搜索驱动已实现。GPU 与网页验收、已知限制见 [交叉评审](docs/HARNESS_REVIEW.md)。第三方底座仍在规划中。
 > 私有仓库：赛事规则要求题面、规则文档、demo 不得传播，所以题面原文只放本地 `problems/*/spec/`（已 gitignore）。
 
+## 最快开始：双击 `开始比赛.command`
+
+在 Finder 里双击仓库根目录的 **`开始比赛.command`**，弹框里填比赛网址（或其中任意一道题的网址），然后就不用管了：
+
+1. 自动准备 Python 环境和浏览器；检查平台登录（没登录会弹窗口，你用 GitHub 登录完它自动继续）。
+2. 找出本场全部题目，抓题面；agent 并行为每题写笔记和正确优先的种子解。
+3. 每题一个搜索驱动并行跑：agent 写候选 → lint → 平台提交 → 保留/回滚，评测经全局锁串行。
+4. 全场共用 100 次提交（`--budget`），按未完成题平均分配；某题到 1.5 倍封顶（`t_std/1.5`）或卡住就把名额让给别的题；连续 3 次网页出错自动停，避免浪费。
+5. 进度在终端里滚动；`archive/auto_status.md` 是汇总表；刷新最好成绩弹 macOS 通知。
+
+关掉窗口即停；再双击接着跑（已用名额、已有成绩都从 `archive/platform_results.jsonl` 恢复，不重测）。
+默认用 `codex` 跑搜索（没装就用 `claude`）。想改参数就在仓库根目录建 `.auto_args`，例如 `--agent codex,claude --budget 100 --parallel 3`。
+
 ## 它是什么
 
 Claude Code / Codex CLI 是现成的 agent（模型 + 循环 + 工具）。本仓库是它们的 **harness**：

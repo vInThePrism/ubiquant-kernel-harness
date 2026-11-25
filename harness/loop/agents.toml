@@ -7,4 +7,4 @@ cmd = ["claude", "-p", "{prompt}", "--permission-mode", "acceptEdits",
        "--allowedTools", "Read,Edit,Write,Bash(python -m harness.*),Bash(git diff*),Bash(cat *),Bash(ls *)"]
 
 [codex]
-cmd = ["codex", "exec", "--sandbox", "workspace-write", "{prompt}"]
+cmd = ["codex", "exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "{prompt}"]
