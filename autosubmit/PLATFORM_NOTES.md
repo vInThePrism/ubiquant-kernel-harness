@@ -17,3 +17,9 @@ python -m harness.platform_exec read <submission_id>
 - 页面结构若改版，优先检查 `executor.py` 里的按钮名（Run / Submit / My submissions、语言按钮）和 `parsers.py`。
 
 已知限制：选择器按 2026-11-21 的页面写成，未在真实平台上端到端跑过；首次使用请加 `--timeout` 并观察浏览器窗口。
+
+
+## 2026-11-25 实测修正
+- **后台常驻浏览器**：第一次调用时在后台启动一个 Chromium（同一登录 profile，窗口在屏幕外，macOS 用 `open -g` 不抢前台），记录调试端口到 `~/.iquest-browser.json`；之后每次 Run/Submit 都用 CDP 连上它开一个新标签页，用完关掉标签页。只有需要登录时才把窗口移到屏幕上。真无头 Chromium 打不开题目页的编辑器，所以不用无头。
+- **提交详情页源码是虚拟滚动**：innerText 只含可见几行，不能做强一致比对。提交是否属于本次，靠“点击前后最新提交 ID 变化 + 评测锁”判定；源码比对结果记在 `source_check`（match/partial/unverified），不再因此丢成绩。
+- 错答等非 ACCEPTED 结果把详情页说明文字放进 `reason`。

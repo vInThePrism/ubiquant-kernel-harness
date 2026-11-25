@@ -12,6 +12,8 @@ import fcntl
 import json
 import os
 import re
+import subprocess
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -87,6 +89,71 @@ def same_source(shown: str, code: str) -> bool:
     return b[:k] in a and b[-k:] in a
 
 
+BROWSER_STATE = Path(os.environ.get("IQUEST_BROWSER_STATE", Path.home() / ".iquest-browser.json"))
+
+
+def _beijing_tz(page) -> None:
+    try:
+        page.context.new_cdp_session(page).send("Emulation.setTimezoneOverride", {"timezoneId": "Asia/Shanghai"})
+    except Exception:
+        pass
+
+
+def _app_bundle(executable: str) -> str | None:
+    parts = Path(executable).parts
+    for i, part in enumerate(parts):
+        if part.endswith(".app"):
+            return str(Path(*parts[: i + 1]))
+    return None
+
+
+def _alive(port: int) -> bool:
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=2) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def ensure_background_browser(pw, profile_dir: Path) -> int:
+    """后台常驻一个 Chromium（同一个登录 profile），窗口在屏幕外，macOS 上用 open -g 启动，不抢前台。
+    之后所有 Run/Submit 都通过 CDP 连接它开新标签页。浏览器被关掉了就重新启动。"""
+    import socket
+    with open(str(BROWSER_STATE) + ".lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            port = json.loads(BROWSER_STATE.read_text()).get("port")
+        except (OSError, ValueError):
+            port = None
+        if port and _alive(port):
+            return port
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        flags = [f"--remote-debugging-port={port}", f"--user-data-dir={profile_dir}", "--no-first-run",
+                 "--no-default-browser-check", "--window-position=-3000,-3000", "--window-size=1440,900",
+                 "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
+                 "--disable-backgrounding-occluded-windows", "--hide-crash-restore-bubble",
+                 # 与 Playwright 启动这个 profile 时一致：否则 cookie 解密密钥不同，登录状态会丢
+                 *(["--use-mock-keychain"] if sys.platform == "darwin" else ["--password-store=basic"]),
+                 *os.environ.get("IQUEST_BROWSER_FLAGS", "").split(), "about:blank"]
+        exe = pw.chromium.executable_path
+        app = _app_bundle(exe)
+        if sys.platform == "darwin" and app:
+            subprocess.Popen(["open", "-g", "-n", "-a", app, "--args", *flags],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            subprocess.Popen([exe, *flags], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+        for _ in range(60):
+            if _alive(port):
+                BROWSER_STATE.write_text(json.dumps({"port": port}))
+                return port
+            time.sleep(0.5)
+        raise PlatformError("后台浏览器没能启动（检查 playwright install chromium 是否完成）")
+
+
 class PlatformExecutor:
     def __init__(self, profile_dir: Path = DEFAULT_PROFILE, headless: bool | None = None, slow_mo: int = 0):
         if headless is None:
@@ -95,6 +162,7 @@ class PlatformExecutor:
         self.headless = headless
         self.slow_mo = slow_mo
         self._pw = None
+        self._browser = None
         self._ctx = None
         self.page = None
 
@@ -103,22 +171,44 @@ class PlatformExecutor:
         from playwright.sync_api import sync_playwright  # 延迟导入：解析器测试不需要 playwright
 
         self._pw = sync_playwright().start()
-        # 实测（2026-11-25）：真无头 Chromium 打开题目页时编辑器加载不出来（60s 超时）。
-        # 所以“无头”改为有头浏览器 + 窗口放到屏幕外，页面行为与手动打开一致，又不挡视线。
-        args = ["--window-position=-3000,-3000"] if self.headless else []
-        self._ctx = self._pw.chromium.launch_persistent_context(
-            str(self.profile_dir), headless=False, slow_mo=self.slow_mo, args=args,
-            viewport={"width": 1440, "height": 900},
-            timezone_id="Asia/Shanghai",  # 页面时间按北京时间渲染，和 beijing_now() 可比
-        )
-        self.page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
+        port = ensure_background_browser(self._pw, self.profile_dir)
+        self._browser = self._pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+        self._ctx = self._browser.contexts[0] if self._browser.contexts else self._browser.new_context()
+        self._ctx.on("page", _beijing_tz)  # 新标签页也按北京时间渲染
+        self.page = self._ctx.new_page()
+        _beijing_tz(self.page)
         return self
 
     def __exit__(self, *exc):
-        if self._ctx:
-            self._ctx.close()
+        # 只关自己开的标签页、断开连接；浏览器进程留在后台给下一次调用复用（不会再抢前台）。
+        try:
+            if self.page and not self.page.is_closed():
+                self.page.close()
+        except Exception:
+            pass
         if self._pw:
             self._pw.stop()
+
+    def show(self) -> None:
+        """需要人操作（登录）时才把窗口移到屏幕上并切到前台。"""
+        try:
+            cdp = self._ctx.new_cdp_session(self.page)
+            win = cdp.send("Browser.getWindowForTarget")["windowId"]
+            cdp.send("Browser.setWindowBounds", {"windowId": win, "bounds": {"left": 80, "top": 60, "windowState": "normal"}})
+            self.page.bring_to_front()
+        except Exception:
+            pass
+        app = _app_bundle(self._pw.chromium.executable_path)
+        if sys.platform == "darwin" and app:
+            subprocess.run(["open", "-a", app], capture_output=True)
+
+    def hide(self) -> None:
+        try:
+            cdp = self._ctx.new_cdp_session(self.page)
+            win = cdp.send("Browser.getWindowForTarget")["windowId"]
+            cdp.send("Browser.setWindowBounds", {"windowId": win, "bounds": {"left": -3000, "top": -3000}})
+        except Exception:
+            pass
 
     # ---------- 页面操作 ----------
     def problem_url(self, contest: str, problem: str) -> str:
@@ -164,6 +254,7 @@ class PlatformExecutor:
         user = self.logged_in_user()
         if user:
             return user
+        self.show()
         say("请在弹出的浏览器窗口里点 Sign in，用 GitHub 登录。登录成功后会自动继续。")
         start = time.time()
         while time.time() - start < timeout_s:
@@ -179,6 +270,7 @@ class PlatformExecutor:
                     except Exception:
                         pass
                 if user:
+                    self.hide()
                     return user
         raise PlatformError("等待登录超时")
 
@@ -311,13 +403,29 @@ class PlatformExecutor:
             time.sleep(5)
             self.page.reload(wait_until="domcontentloaded")
         # The newest row may still belong to a previous job; only credit the displayed source.
-        shown = text.partition("Submitted code")[2].strip()
-        shown = shown.removeprefix("Copy code").strip()
-        if res.get("status") == "ACCEPTED" and not same_source(shown, code):
-            raise PlatformError("提交详情源码与候选不一致或无法读取，结果未计入")
+        # 这条记录已确认是本次点击后新出现的（评测锁保证期间没有别的提交），成绩照常计入。
+        # 源码比对只作为附加证据：详情页代码框是虚拟滚动，innerText 只有可见的几行（2026-11-25 实测）。
+        res["source_check"] = self._source_check(text, code)
+        if res.get("status") != "ACCEPTED" and not res.get("reason"):
+            # 错答/编译错时把详情页上的说明（哪个用例、差多少）交给 agent，而不只是状态名
+            res["reason"] = text.partition("Submitted code")[0].strip()[-1500:]
         res.update({"kind": "submit", "contest": contest, "problem": problem, "lang": lang,
                     "submission_id": sub_id, "url": detail_url})
         return res
+
+    def _source_check(self, text: str, code: str) -> str:
+        try:
+            models = self.page.evaluate(
+                "() => window.monaco ? window.monaco.editor.getModels().map(m => m.getValue()) : []")
+        except Exception:
+            models = []
+        if any(same_source(m, code) for m in models or []):
+            return "match"
+        shown = text.partition("Submitted code")[2].strip().removeprefix("Copy code").strip()
+        if same_source(shown, code):
+            return "match"
+        a, b = "".join(shown.split()), "".join(code.split())
+        return "partial" if a and b and a[:200] in b else "unverified"
 
     def fetch_problem(self, contest: str, problem: str, lang: str) -> dict[str, Any]:
         """读取题目页：题面文本、所选语言的起始代码和整页 HTML。不提交任何东西。"""
