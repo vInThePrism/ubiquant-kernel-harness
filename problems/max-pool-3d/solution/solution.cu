@@ -412,10 +412,12 @@ __device__ __forceinline__ float4 nan_max4(float4 a, float4 b) {
 // so W-max is A-1 (+1) float4 maxima per (ow, float4 column) and the D-max reads an
 // 8-row W-reduced tile instead of the W_IN-row raw tile. Output window rows
 // [ow*S, ow*S+K) = blocks ow..ow+A-1 entirely + first B rows of block ow+A.
-// One fill item per thread (NT = items rounded to a warp), so prefetch regs = S float4.
-// Per plane: fill -> sync -> W-max -> sync -> D-max (64 threads, 4 outputs each) -> ring.
-// bfull/bpre are last read by W-max(p), before sync 2 of p; wred is last read by
-// D-max(p), before sync 1 of p+1; ring slots are private to their D-max thread.
+// One fill item per thread (NT = items rounded to a warp). Prefetch an entire S-plane
+// H block (S*S float4s), then keep A full H-block maxima in private registers.
+// Combine these with the next block's B-plane prefix before the W/D reductions.
+// Per output H: H/W-block register max -> fill -> sync -> W-max -> sync -> D-max.
+// Next H block's loads are in flight throughout these shared-memory reductions.
+// bfull/bpre are last read before sync 2; wred is last read before the next sync 1.
 // ---------------------------------------------------------------------------
 template <int K, int S, int TW, int TD> struct BlkCfg {
     static constexpr int A = K / S, B = K - A * S;
@@ -430,7 +432,7 @@ template <int K, int S, int TW, int TD> struct BlkCfg {
 };
 
 template <int K, int S, int TW, int TD, int HC>
-__global__ void __launch_bounds__(BlkCfg<K, S, TW, TD>::NT) pool_blk(
+__global__ void __launch_bounds__(BlkCfg<K, S, TW, TD>::NT) pool_blkh(
     const float* __restrict__ in, float* __restrict__ out,
     int Hc, int Wc, int Dc, int Pc, index_t W, index_t D, int Ho, int Wo, int Do) {
     using C = BlkCfg<K, S, TW, TD>;
@@ -440,6 +442,153 @@ __global__ void __launch_bounds__(BlkCfg<K, S, TW, TD>::NT) pool_blk(
     constexpr int Q = 4, TPR = TD / Q, NDT = TW * TPR;
     // LDS.128 phases are 8 lanes: let the lane-fast index be the one whose float4
     // stride is odd (t: Q*S/4 float4s; ow: VPR float4s) so the 8 lanes hit 8 bank groups.
+    constexpr bool T_FAST = ((Q * S / 4) & 1) == 1;
+    constexpr int NHB = HC + A - 1 + (B > 0 ? 1 : 0);
+    static_assert(B < S && TD % Q == 0 && (Q * S) % 4 == 0 && (TD * S) % 4 == 0, "blk layout");
+    static_assert(NDT <= NT && NFI <= NT, "one fill item per thread");
+    static_assert((TPR - 1) * Q * S + ((3 + (Q - 1) * S + K + 3) / 4) * 4 <= D_RS,
+                  "vec D-max run must stay inside the smem row");
+    __shared__ float4 bfull[NBF * VPR];
+    __shared__ float4 bpre[(B > 0 ? NB : 1) * VPR];
+    __shared__ __align__(16) float wred[TW * D_RS];
+
+    const float ninf = __int_as_float(0xff800000);
+    const float4 ninf4 = make_float4(ninf, ninf, ninf, ninf);
+    const int tid = threadIdx.x;
+    const int do0 = blockIdx.x * TD, wo0 = blockIdx.y * TW, ho0 = blockIdx.z * HC;
+    const int d0c = do0 * S - Pc, w0c = wo0 * S - Pc, h0c = ho0 * S - Pc;
+    const int dsh = d0c & 3;
+    const int dal = d0c - dsh;
+
+    // This thread's fill item: block jf, float4 column cf; plane-relative offsets.
+    const int jf = tid / VPR, cf = tid - jf * VPR;
+    int off[S];
+#pragma unroll
+    for (int e = 0; e < S; ++e) {
+        const int rr = jf * S + e, wc = w0c + rr, dcc = dal + 4 * cf;
+        off[e] = (tid < NFI && rr < W_IN && wc >= 0 && wc < Wc && dcc >= 0 && dcc < Dc)
+                     ? static_cast<int>(index_t(wc) * D + dcc) : -1;
+    }
+    // Load first, reduce only on the next iteration: independent loads for every
+    // (H plane, W row) expose S times the parent's per-thread memory parallelism.
+    float4 buf[S * S];
+    float4 hist[A][S];
+#pragma unroll
+    for (int a = 0; a < A; ++a) {
+#pragma unroll
+        for (int ew = 0; ew < S; ++ew) hist[a][ew] = ninf4;
+    }
+    auto load = [&](int hc) {
+#pragma unroll
+        for (int eh = 0; eh < S; ++eh) {
+            const int h = hc + eh;
+            const bool hv = h >= 0 && h < Hc;
+            const float* base = in + (hv ? index_t(h) * W * D : index_t(0));
+#pragma unroll
+            for (int ew = 0; ew < S; ++ew)
+                buf[eh * S + ew] = (hv && off[ew] >= 0)
+                    ? __ldg(reinterpret_cast<const float4*>(base + off[ew])) : ninf4;
+        }
+    };
+
+    // D-max / output ownership: ow row, 4 consecutive od starting at Q*t.
+    const int ow = T_FAST ? tid / TPR : tid % TW;
+    const int tq = T_FAST ? tid - (tid / TPR) * TPR : tid / TW;
+
+    load(h0c);
+    for (int hb = 0; hb < NHB; ++hb) {
+        constexpr int DELAY = A - 1 + (B > 0 ? 1 : 0);
+        const int jh = hb - DELAY;
+        const bool emit = jh >= 0;
+        float4 hwin[S];
+#pragma unroll
+        for (int ew = 0; ew < S; ++ew) {
+            float4 full = buf[ew];
+            float4 prefix = ninf4;
+#pragma unroll
+            for (int eh = 1; eh < S; ++eh) {
+                if constexpr (B > 0) { if (eh == B) prefix = full; }
+                full = nan_max4(full, buf[eh * S + ew]);
+            }
+            float4 m = B > 0 ? prefix : full;
+            if (emit) {
+                if constexpr (B > 0) {
+                    // hist is oldest-to-newest; fixed indices keep it in registers.
+#pragma unroll
+                    for (int a = 0; a < A; ++a)
+                        m = nan_max4(m, hist[a][ew]);
+                } else {
+#pragma unroll
+                    for (int a = 1; a < A; ++a)
+                        m = nan_max4(m, hist[a][ew]);
+                }
+            }
+            hwin[ew] = m;
+#pragma unroll
+            for (int a = 0; a < A - 1; ++a) hist[a][ew] = hist[a + 1][ew];
+            hist[A - 1][ew] = full;
+        }
+        if (emit && tid < NFI) {
+            float4 m = hwin[0];
+#pragma unroll
+            for (int ew = 1; ew < S; ++ew) {
+                if constexpr (B > 0) {
+                    if (ew == B && jf >= A) bpre[jf * VPR + cf] = m;
+                }
+                m = nan_max4(m, hwin[ew]);
+            }
+            if (jf < NBF) bfull[jf * VPR + cf] = m;
+        }
+        if (hb + 1 < NHB) load(h0c + (hb + 1) * S);
+        if (!emit) continue;  // CTA-uniform warmup; no shared-memory users yet.
+        __syncthreads();
+
+#pragma unroll
+        for (int w = tid; w < NWI; w += NT) {
+            const int r = w / VPR, c = w - r * VPR;
+            float4 m = bfull[r * VPR + c];
+#pragma unroll
+            for (int a = 1; a < A; ++a) m = nan_max4(m, bfull[(r + a) * VPR + c]);
+            if constexpr (B > 0) m = nan_max4(m, bpre[(r + A) * VPR + c]);
+            *reinterpret_cast<float4*>(wred + r * D_RS + 4 * c) = m;
+        }
+        __syncthreads();
+
+        if (tid < NDT) {
+            const float* src = wred + ow * D_RS + tq * (Q * S);
+            float res[Q];
+            switch (dsh) {
+                case 0: dmax_vec_run<K, S, Q, 0>(src, res); break;
+                case 1: dmax_vec_run<K, S, Q, 1>(src, res); break;
+                case 2: dmax_vec_run<K, S, Q, 2>(src, res); break;
+                default: dmax_vec_run<K, S, Q, 3>(src, res); break;
+            }
+            if (jh < HC && (ho0 + jh) < Ho) {
+                const int wo = wo0 + ow, dout = do0 + tq * Q;
+                if (wo < Wo) {
+                    float* dst = out + (index_t(ho0 + jh) * Wo + wo) * Do + dout;
+                    if (dout + 0 < Do) dst[0] = res[0];
+                    if (dout + 1 < Do) dst[1] = res[1];
+                    if (dout + 2 < Do) dst[2] = res[2];
+                    if (dout + 3 < Do) dst[3] = res[3];
+                }
+            }
+        }
+    }
+}
+
+// r69 per-plane block kernel (one H plane in flight + shared H ring). Platform-measured
+// faster than the S-plane prefetch variant (pool_blkh) for K7S3 and K4S4; pool_blkh
+// wins only for K3S2, so launch_stream dispatches per window geometry.
+template <int K, int S, int TW, int TD, int HC>
+__global__ void __launch_bounds__(BlkCfg<K, S, TW, TD>::NT) pool_blk(
+    const float* __restrict__ in, float* __restrict__ out,
+    int Hc, int Wc, int Dc, int Pc, index_t W, index_t D, int Ho, int Wo, int Do) {
+    using C = BlkCfg<K, S, TW, TD>;
+    constexpr int A = C::A, B = C::B, W_IN = C::W_IN, D_RS = C::D_RS, VPR = C::VPR;
+    constexpr int NBF = C::NBF, NB = C::NB, NFI = C::NFI, NT = C::NT;
+    constexpr int NWI = TW * VPR;
+    constexpr int Q = 4, TPR = TD / Q, NDT = TW * TPR;
     constexpr bool T_FAST = ((Q * S / 4) & 1) == 1;
     constexpr int NPL = (HC - 1) * S + K;
     static_assert(B < S && TD % Q == 0 && (Q * S) % 4 == 0 && (TD * S) % 4 == 0, "blk layout");
@@ -459,7 +608,6 @@ __global__ void __launch_bounds__(BlkCfg<K, S, TW, TD>::NT) pool_blk(
     const int dsh = d0c & 3;
     const int dal = d0c - dsh;
 
-    // This thread's fill item: block jf, float4 column cf; plane-relative offsets.
     const int jf = tid / VPR, cf = tid - jf * VPR;
     int off[S];
 #pragma unroll
@@ -478,7 +626,6 @@ __global__ void __launch_bounds__(BlkCfg<K, S, TW, TD>::NT) pool_blk(
                                          : ninf4;
     };
 
-    // D-max / output ownership: ow row, 4 consecutive od starting at Q*t.
     const int ow = T_FAST ? tid / TPR : tid % TW;
     const int tq = T_FAST ? tid - (tid / TPR) * TPR : tid / TW;
 
@@ -491,11 +638,11 @@ __global__ void __launch_bounds__(BlkCfg<K, S, TW, TD>::NT) pool_blk(
                 if constexpr (B > 0) {
                     if (e == B && jf >= A) bpre[jf * VPR + cf] = m;
                 }
-                m = nan_max4(m, buf[e]);  // 1 <= B < S, so the e == B store always runs
+                m = nan_max4(m, buf[e]);
             }
             if (jf < NBF) bfull[jf * VPR + cf] = m;
         }
-        if (p + 1 < NPL) load(h0c + p + 1);  // in flight while this plane is reduced
+        if (p + 1 < NPL) load(h0c + p + 1);
         __syncthreads();
 
 #pragma unroll
@@ -538,6 +685,127 @@ __global__ void __launch_bounds__(BlkCfg<K, S, TW, TD>::NT) pool_blk(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Compact S == 1, DL == 1 with g == 2, r == 0 (e.g. K5 S2 d2): sampled coordinates are
+// the even ones on every axis. Replaces pool_stream's scalar stride-2 fill, scalar
+// D/W-max and shared H ring:
+//  * fill: one 16B-aligned float4 global load yields 2 compact D columns (x, z); the
+//    skipped odd elements sit in the same DRAM sectors the scalar loads fetched anyway.
+//    Stored as float2 into raw[W_IN][D_RS] (column c = compact d dal + c, dal % 4 == 0).
+//  * D-max: one thread per 4 consecutive dred entries, 3 LDS.128 (dmax_vec_run, S = 1).
+//  * W-max: one thread per (ow, 4 od): K LDS.128 down dred rows.
+//  * H-max: sliding window of the last K-1 planes in private registers (no ring).
+// Per plane: STS raw -> prefetch next plane -> sync -> D-max -> sync -> W-max/H/store.
+// raw is last read by D-max(p) before sync 2 of p; dred is last read by W-max(p) before
+// sync 1 of p+1; hist is thread-private.
+// ---------------------------------------------------------------------------
+template <int K, int TW, int TD, int HC>
+__global__ void __launch_bounds__(TW * TD / 4) pool_s1g2(
+    const float* __restrict__ in, float* __restrict__ out,
+    int Hc, int Wc, int Dc, int Pc, index_t W, index_t D, int Ho, int Wo, int Do) {
+    constexpr int Q = 4, TPR = TD / Q, NT = TW * TPR;
+    constexpr int W_IN = TW + K - 1, D_IN = TD + K - 1;
+    constexpr int D_RS = ((D_IN + 3 + 3) / 4) * 4;
+    constexpr int NPR = D_RS / 2;              // float2 (= one global float4) per row
+    constexpr int NV = W_IN * NPR;
+    constexpr int NLD = (NV + NT - 1) / NT;
+    constexpr int NDI = W_IN * TPR;            // D-max items (4 dred entries each)
+    constexpr int NPL = HC + K - 1;
+    static_assert(TD % Q == 0 && D_RS % 4 == 0, "s1g2 layout");
+    static_assert((TPR - 1) * Q + ((3 + (Q - 1) + K + 3) / 4) * 4 <= D_RS,
+                  "vec D-max run must stay inside the smem row");
+    __shared__ __align__(16) float raw[W_IN * D_RS];
+    __shared__ __align__(16) float dred[W_IN * TD];
+
+    const float ninf = __int_as_float(0xff800000);
+    const float4 ninf4 = make_float4(ninf, ninf, ninf, ninf);
+    const int tid = threadIdx.x;
+    const int do0 = blockIdx.x * TD, wo0 = blockIdx.y * TW, ho0 = blockIdx.z * HC;
+    const int d0c = do0 - Pc, w0c = wo0 - Pc, h0c = ho0 - Pc;
+    const int dsh = d0c & 3;                   // CTA-invariant (TD % 4 == 0)
+    const int dal = d0c - dsh;
+
+    // Compact (wc, dcc) -> global (2*wc, 2*dcc); dcc even and Dc even, so a pair is
+    // entirely inside [0, Dc) or entirely outside.
+    int off[NLD];
+#pragma unroll
+    for (int i = 0; i < NLD; ++i) {
+        const int idx = tid + i * NT;
+        int o = -1;
+        if (idx < NV) {
+            const int wr = idx / NPR, pc = idx - wr * NPR;
+            const int wc = w0c + wr, dcc = dal + 2 * pc;
+            if (wc >= 0 && wc < Wc && dcc >= 0 && dcc < Dc)
+                o = static_cast<int>(index_t(2 * wc) * D + 2 * dcc);
+        }
+        off[i] = o;
+    }
+    float4 buf[NLD];
+    auto load = [&](int hc) {
+        const bool hv = hc >= 0 && hc < Hc;
+        const float* base = in + (hv ? index_t(2 * hc) * W * D : index_t(0));
+#pragma unroll
+        for (int i = 0; i < NLD; ++i)
+            buf[i] = (hv && off[i] >= 0) ? __ldg(reinterpret_cast<const float4*>(base + off[i]))
+                                         : ninf4;
+    };
+
+    const int ow = tid / TPR, tq = tid - (tid / TPR) * TPR;
+    float4 hist[K - 1];
+#pragma unroll
+    for (int a = 0; a < K - 1; ++a) hist[a] = ninf4;
+
+    load(h0c);
+    for (int p = 0; p < NPL; ++p) {
+#pragma unroll
+        for (int i = 0; i < NLD; ++i) {
+            const int idx = tid + i * NT;
+            if (idx < NV) reinterpret_cast<float2*>(raw)[idx] = make_float2(buf[i].x, buf[i].z);
+        }
+        if (p + 1 < NPL) load(h0c + p + 1);  // in flight while this plane is reduced
+        __syncthreads();
+
+#pragma unroll
+        for (int it = tid; it < NDI; it += NT) {
+            const int wr = it / TPR, t = it - wr * TPR;
+            const float* src = raw + wr * D_RS + t * Q;
+            float res[Q];
+            switch (dsh) {
+                case 0: dmax_vec_run<K, 1, Q, 0>(src, res); break;
+                case 1: dmax_vec_run<K, 1, Q, 1>(src, res); break;
+                case 2: dmax_vec_run<K, 1, Q, 2>(src, res); break;
+                default: dmax_vec_run<K, 1, Q, 3>(src, res); break;
+            }
+            *reinterpret_cast<float4*>(dred + wr * TD + t * Q) =
+                make_float4(res[0], res[1], res[2], res[3]);
+        }
+        __syncthreads();
+
+        const float4* dsrc = reinterpret_cast<const float4*>(dred + ow * TD + tq * Q);
+        float4 m = dsrc[0];
+#pragma unroll
+        for (int k = 1; k < K; ++k) m = nan_max4(m, dsrc[k * (TD / 4)]);
+        // Output jh = p-(K-1) covers planes jh..p = hist[0..K-2] (oldest first) + m.
+        float4 h = m;
+#pragma unroll
+        for (int a = 0; a < K - 1; ++a) h = nan_max4(h, hist[a]);
+#pragma unroll
+        for (int a = 0; a < K - 2; ++a) hist[a] = hist[a + 1];
+        hist[K - 2] = m;
+        const int jh = p - (K - 1);
+        if (jh >= 0 && jh < HC && (ho0 + jh) < Ho) {
+            const int wo = wo0 + ow, dout = do0 + tq * Q;
+            if (wo < Wo) {
+                float* dst = out + (index_t(ho0 + jh) * Wo + wo) * Do + dout;
+                if (dout + 0 < Do) dst[0] = h.x;
+                if (dout + 1 < Do) dst[1] = h.y;
+                if (dout + 2 < Do) dst[2] = h.z;
+                if (dout + 3 < Do) dst[3] = h.w;
+            }
+        }
+    }
+}
+
 int gcd_int(int a, int b) {
     while (b != 0) { const int t = a % b; a = b; b = t; }
     return a;
@@ -564,11 +832,28 @@ bool launch_stream(const float* in, float* out, index_t H, index_t W, index_t D,
     // (D % 4 == 0) and a 16B-aligned base; otherwise use the scalar fill.
     const bool vec = g == 1 && (D % 4) == 0 &&
                      (reinterpret_cast<unsigned long long>(in) & 15ULL) == 0;
+    if constexpr (S == 1 && DL == 1 && K == 5) {
+        // Even-coordinate sampling (g == 2, r == 0): float4 loads give 2 compact columns.
+        const bool vec2 = g == 2 && r == 0 && (D % 4) == 0 &&
+                          (reinterpret_cast<unsigned long long>(in) & 15ULL) == 0;
+        if (vec2) {
+            pool_s1g2<K, TW, TD, HC><<<grid, TW * TD / 4>>>(
+                in, out, int(compact(H)), int(compact(W)), int(compact(D)), Pc, W, D,
+                int(Ho), int(Wo), int(Do));
+            return true;
+        }
+    }
     if (vec) {
         if constexpr (S > 1 && DL == 1) {
             // g == 1 here, so r == 0 and compact coordinates equal the input ones.
-            pool_blk<K, S, TW, TD, HC><<<grid, BlkCfg<K, S, TW, TD>::NT>>>(
-                in, out, int(H), int(W), int(D), Pc, W, D, int(Ho), int(Wo), int(Do));
+            if constexpr (K == 3 && S == 2) {
+                // K3S2: S-plane H-block prefetch measured 270 -> 224 us (r70).
+                pool_blkh<K, S, TW, TD, HC><<<grid, BlkCfg<K, S, TW, TD>::NT>>>(
+                    in, out, int(H), int(W), int(D), Pc, W, D, int(Ho), int(Wo), int(Do));
+            } else {
+                pool_blk<K, S, TW, TD, HC><<<grid, BlkCfg<K, S, TW, TD>::NT>>>(
+                    in, out, int(H), int(W), int(D), Pc, W, D, int(Ho), int(Wo), int(Do));
+            }
         } else {
             pool_stream<K, S, DL, TW, TD, HC, NT, true><<<grid, NT>>>(
                 in, out, int(compact(H)), int(compact(W)), int(compact(D)), Pc, r, g,

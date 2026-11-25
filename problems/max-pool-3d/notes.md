@@ -172,3 +172,19 @@ CUDA C++ 自包含实现，签名与 starter 完全相同，只引入 CUDA 和�
 - NT = fill item 数向上取整到 32 的倍数（K7 288，K4 288，K3S2 160），每个线程恰好一个 item，预取寄存器为 S 个 float4。lane 映射：Q*S/4 为奇数（K7）时 t 变化最快，否则 ow 变化最快（K3S2、K4 的 VPR=17/33 是奇数），保证 LDS.128 无 bank 冲突。
 - 估算 K7 每平面 smem wavefront：342 → 约 251，smem 指令数大约减半。barrier 次数和预取深度（1 平面）不变。
 - lint ok，preflight 因缺 nvcc 显示 unavailable。CPU 镜像对拍代码在 `scratch/blkchk.cpp`（覆盖三组、首尾 tile 和 NaN），编译和运行需要人工批准，**本轮没有执行**。
+
+## 本轮：H2 整块预取 + H 寄存器块归约（r70）
+- 以 r69 当前冠军为父代，只改 `pool_blk` 的 H 数据流：一次预取 S×S 个 float4（S 个 H 平面、S 个 W 行），H full/prefix 在寄存器中归约后再沿用 W 块归约和向量 D-max；不改 tile、NT、dispatch 或 S=1 路径。
+- H 窗口 K=A*S+B：B>0 时用过去 A 个完整 H 块加当前块前 B 平面，B=0 时用当前块和前 A-1 块。hist 用完全展开的固定下标移位，避免动态索引导致 local memory；读取历史后才更新。
+- 每 HC 个 H 输出执行 HC 次 W/D 共享内存归约和 2*HC 次 barrier；父代为 NPL=(HC-1)*S+K 次归约和 2*NPL 次 barrier。删除共享 H ring；预取深度由 1 平面增为 S 平面。
+- K7/K4/K3 每 CTA 预取寄存器原始容量分别约 36/72/10 KiB（含 padding 和空线程），若驻留 2/2/4 CTA，约 72/144/40 KiB/SM；有效字节略低，实际驻留与发射时机未经编译确认。主要风险是寄存器压力和延迟暴露。
+- 手工核对 K7(A2,B1)、K4(A1,B0)、K3(A1,B1)：首输出分别在 hb=2/0/1，末输出 jh=HC-1；最后 prefix 块额外读取的 S-B 平面不参与该输出。首尾 padding、NaN/-inf、D 向量对齐、标量输出尾部与原路径一致。
+- def.py 为三轴 dilation、floor 输出、非 ceil、rtol=atol=9e-5；六组输出轴长为 127/256/257/170/510/342。三组 dilation>1 和 4³ 样例完全不走改动分支，通用回退未改。
+- 预测 K7 1740→1420、K4 1280→1060、K3S2 270→230 μs；总计约 3980 μs（-13%）。H1 已大部分由 r69 实现，H3 单独预期不足总量 10%，因此选 H2 并保留 r69 的 W 块结构。
+- 新鲜 lint：ok=true、violations=[]；preflight --check-only：status=checked、rules=[]。按本轮限制未编译、未做 CPU/GPU 执行、未调用平台，正确性和性能仍待平台验证。
+
+## 本轮：逐形状合并 + K5d2 专用 pool_s1g2（2026-11-25）
+- 父代 r70。K3S2 保留 r70 的 S 平面预取 kernel（改名 `pool_blkh`，实测 224 μs）；K7S3、K4S4 恢复 r69 的 `pool_blk` 原文（1740/1280 μs）。按 constexpr (K,S) 分派。
+- 新 kernel `pool_s1g2`，只在 compact S=1、DL=1、K=5，且 g=2、r=0、D%4==0、16B 对齐时使用（即 1024³ K5S2P2d2）。fill 改为对齐的 float4 global load，取 x/z 两个偶坐标，按 float2 STS（与 stride-2 标量读同一批扇区）。D-max 用 dmax_vec_run<5,1,4,dsh>，3 次 LDS.128 得到 4 个输出。W-max 由每线程负责 (ow, 4 od)，做 5 次 LDS.128。H-max 在寄存器里保留 K-1 平面的滑窗，去掉 shared ring（原来每平面每输出 1 STS + 5 LDS）。tile 16×64×64、NT=256、每平面 2 次 barrier、预取 1 平面（720 个 LDG.128，NLD=3），这些都不变。
+- 手工核对：Pc=1，dsh=3，读取的列最大为 71，小于 D_RS=72；W 行为 ow..ow+4，不超过 19；H 在 p=jh+4 时 emit，hist 为平面 p-4..p-1；Dc 为偶数，dcc 为偶数，所以每个 pair 要么全在界内、要么全在界外。K2S2d2、K3S3d3 和 4³ 样例的路径不变。
+- lint ok；preflight --check-only 结果为 rules=[]。本机没有 nvcc，未编译。
