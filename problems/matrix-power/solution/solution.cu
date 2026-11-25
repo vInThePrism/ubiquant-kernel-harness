@@ -32,6 +32,8 @@ SOFTWARE.
 
 #include <cuda_runtime.h>
 #include <cuda_bf16.h>
+#include <cuda_fp16.h>
+#include <cuda_fp8.h>
 #include <cstddef>
 #include <cstdint>
 
@@ -42,10 +44,14 @@ SOFTWARE.
 // call; every non-final GEMM writes its result directly in split form (both
 // orientations) from the epilogue, the final GEMM writes FP32.
 //
-// Main path (sm_90a image): wgmma.mma_async m64n64k16 with both operands
-// K-major in 128B-swizzled shared memory (A from X, B from rhs^T), three
-// wgmma per k16 (Alo*Bhi + Ahi*Blo + Ahi*Bhi, FP32 accumulate). Tiles are
-// staged with 16-byte cp.async by all threads into a STAGES-slot ring.
+// Main path (sm_90a image): each matrix X is scaled by an exact power of two
+// 2^e (max|X|*2^e in [128,256)), hi = fp16_rn, the cross terms
+// hiA*loB + loA*hiB run as ONE e4m3 GEMM over concatenated 128-byte K blocks
+// ([hi8|lo8] rows of A against [lo8|hi8] rows of B^T, lo scaled by 2^11).
+// Per k-tile: 4 wgmma m64n64k16 f16 (hi*hi) + 4 wgmma m64n64k32 e4m3 (cross),
+// two FP32 accumulators; tensor time is 2 BF16-equivalent units instead of 3.
+// Non-final GEMMs write FP32 + max|C|; a split kernel rebuilds the planes.
+// Tiles are staged with 16-byte cp.async by all threads into a STAGES-slot ring.
 // Fallback (image without sm_90a features, detected once at run time): the
 // previous ldmatrix + mma.sync kernel on the row-major planes.
 // Schedule below describes the large-grid sm_90a variant. The small-grid
@@ -55,7 +61,7 @@ SOFTWARE.
 // {
 //   "version": 1,
 //   "algorithm": {
-//     "family": "Matrix power by left-to-right binary powering with pre-split BF16x3 tensor-core GEMM",
+//     "family": "Matrix power by left-to-right binary powering with scaled FP16-hi plus E4M3-cross tensor-core GEMM",
 //     "partition": "Each GEMM CTA owns a 64x64 output tile of the padded matrix; K tiles accumulate in order; large grids keep one WGMMA group in flight",
 //     "inputs": ["input", "exponent", "size"],
 //     "steps": [
@@ -235,6 +241,104 @@ struct WgCfg {
   static_assert((BM * 8) % THREADS == 0 && (WG_BN * 8) % THREADS == 0, "chunk split");
 };
 
+// Operand of the sm_90a path, all planes P rows x 2P bytes:
+//   h  : fp16 hi = fp16_rn(x*2^e), row-major
+//   x  : e4m3 cross plane, row-major; per 64-wide K block 128 bytes
+//        [hi8(64) | lo8(64)], hi8 = e4m3(hi), lo8 = e4m3((x*2^e - hi) * 2^11)
+//   hT : fp16 hi of X^T
+//   xT : e4m3 cross plane of X^T, per block [lo8(64) | hi8(64)]
+// so a dot product of an x row with an xT row over a 128-byte block is
+// sum(hiA*loB + loA*hiB) * 2^11. mx: max |X| (float bits), defines e.
+struct Mat {
+  unsigned char* h;
+  unsigned char* x;
+  unsigned char* hT;
+  unsigned char* xT;
+  unsigned int* mx;
+};
+
+constexpr float LO_SCALE = 2048.f;          // 2^11
+constexpr float LO_INV = 1.f / 2048.f;
+
+// Power-of-two exponent e with max|X| * 2^e in [128, 256): fp16 hi stays far
+// from overflow and hi (<256) and lo*2^11 (<=128) fit e4m3 (max 448).
+__device__ __forceinline__ int scaleExp(unsigned int bits) {
+  if (bits == 0u || bits >= 0x7f800000u) return 0;
+  int E;
+  frexpf(__uint_as_float(bits), &E);
+  return 8 - E;
+}
+
+__device__ __forceinline__ float warpMax(float m) {
+#pragma unroll
+  for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
+  return m;
+}
+
+__global__ void maxAbsKernel(const float* __restrict__ in, size_t count, unsigned int* mx) {
+  float m = 0.f;
+  const size_t stride = size_t(blockDim.x) * gridDim.x;
+  const size_t t0 = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  size_t head = 0;
+  if ((reinterpret_cast<uintptr_t>(in) & 15) == 0) {
+    const size_t n4 = count / 4;
+    const float4* in4 = reinterpret_cast<const float4*>(in);
+    for (size_t i = t0; i < n4; i += stride) {
+      const float4 v = in4[i];
+      m = fmaxf(m, fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w))));
+    }
+    head = n4 * 4;
+  }
+  for (size_t i = head + t0; i < count; i += stride) m = fmaxf(m, fabsf(in[i]));
+  m = warpMax(m);
+  if ((threadIdx.x & 31) == 0) atomicMax(mx, __float_as_uint(m));
+}
+
+// FP32 src (valid x valid region, leading dim ld; zero outside) -> the four
+// planes of out, scaled by 2^scaleExp(*out.mx). 32x32 tile per 32x8 block;
+// the transpose goes through shared memory.
+__global__ void __launch_bounds__(SPLIT_TILE * SPLIT_ROWS)
+splitScaled(const float* __restrict__ src, size_t ld, size_t valid, size_t P, Mat out) {
+  __shared__ unsigned short th[SPLIT_TILE][SPLIT_TILE + 1];
+  __shared__ unsigned char tH8[SPLIT_TILE][SPLIT_TILE + 4];
+  __shared__ unsigned char tL8[SPLIT_TILE][SPLIT_TILE + 4];
+  const int e = scaleExp(*out.mx);
+  const size_t RB = 2 * P;  // bytes per plane row
+  const size_t r0 = size_t(blockIdx.y) * SPLIT_TILE;
+  const size_t c0 = size_t(blockIdx.x) * SPLIT_TILE;
+  const int tx = threadIdx.x, ty = threadIdx.y;
+  __half* hp = reinterpret_cast<__half*>(out.h);
+  unsigned short* hTp = reinterpret_cast<unsigned short*>(out.hT);
+#pragma unroll
+  for (int i = ty; i < SPLIT_TILE; i += SPLIT_ROWS) {
+    const size_t r = r0 + i, c = c0 + tx;
+    const float x = (r < valid && c < valid) ? src[r * ld + c] : 0.f;
+    const float xs = ldexpf(x, e);
+    const __half h = __float2half_rn(xs);
+    const float hf = __half2float(h);
+    const unsigned char h8 = __nv_cvt_float_to_fp8(hf, __NV_SATFINITE, __NV_E4M3);
+    const unsigned char l8 =
+        __nv_cvt_float_to_fp8((xs - hf) * LO_SCALE, __NV_SATFINITE, __NV_E4M3);
+    hp[r * P + c] = h;
+    unsigned char* xr = out.x + r * RB + (c >> 6) * 128 + (c & 63);
+    xr[0] = h8;
+    xr[64] = l8;
+    th[i][tx] = __half_as_ushort(h);
+    tH8[i][tx] = h8;
+    tL8[i][tx] = l8;
+  }
+  __syncthreads();
+#pragma unroll
+  for (int i = ty; i < SPLIT_TILE; i += SPLIT_ROWS) {
+    // X^T[c0 + i][r0 + tx] = X[r0 + tx][c0 + i]
+    const size_t tr = c0 + i, tc = r0 + tx;
+    hTp[tr * P + tc] = th[tx][i];
+    unsigned char* xt = out.xT + tr * RB + (tc >> 6) * 128 + (tc & 63);
+    xt[0] = tL8[tx][i];
+    xt[64] = tH8[tx][i];
+  }
+}
+
 #if defined(__CUDA_ARCH_FEAT_SM90_ALL)
 __device__ __forceinline__ void cpAsync16s(uint32_t s, const void* gmem) {
   asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" :: "r"(s), "l"(gmem));
@@ -259,13 +363,37 @@ __device__ __forceinline__ void wgWait() {
   asm volatile("wgmma.wait_group.sync.aligned %0;\n" :: "n"(N) : "memory");
 }
 
-// D(64x64, FP32) += A(64x16, K-major smem) * B(16x64, stored N x K K-major smem).
-__device__ __forceinline__ void wgmma64(float (&d)[32], uint64_t da, uint64_t db) {
+// D(64x64, FP32) += A(64x32 e4m3, K-major smem) * B(32x64, stored N x K
+// K-major smem). Same 128B-swizzle descriptors: 32 bytes of K per step.
+__device__ __forceinline__ void wgmmaE4m3(float (&d)[32], uint64_t da, uint64_t db) {
   asm volatile(
       "{\n"
       ".reg .pred p;\n"
       "setp.ne.b32 p, %34, 0;\n"
-      "wgmma.mma_async.sync.aligned.m64n64k16.f32.bf16.bf16 "
+      "wgmma.mma_async.sync.aligned.m64n64k32.f32.e4m3.e4m3 "
+      "{%0, %1, %2, %3, %4, %5, %6, %7, "
+      " %8, %9, %10, %11, %12, %13, %14, %15, "
+      " %16, %17, %18, %19, %20, %21, %22, %23, "
+      " %24, %25, %26, %27, %28, %29, %30, %31}, "
+      "%32, %33, p, %35, %36;\n"
+      "}\n"
+      : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3]), "+f"(d[4]), "+f"(d[5]),
+        "+f"(d[6]), "+f"(d[7]), "+f"(d[8]), "+f"(d[9]), "+f"(d[10]), "+f"(d[11]),
+        "+f"(d[12]), "+f"(d[13]), "+f"(d[14]), "+f"(d[15]), "+f"(d[16]), "+f"(d[17]),
+        "+f"(d[18]), "+f"(d[19]), "+f"(d[20]), "+f"(d[21]), "+f"(d[22]), "+f"(d[23]),
+        "+f"(d[24]), "+f"(d[25]), "+f"(d[26]), "+f"(d[27]), "+f"(d[28]), "+f"(d[29]),
+        "+f"(d[30]), "+f"(d[31])
+      : "l"(da), "l"(db), "r"(1), "n"(1), "n"(1)
+      : "memory");
+}
+
+// D(64x64, FP32) += A(64x16 fp16, K-major smem) * B(16x64, stored N x K K-major smem).
+__device__ __forceinline__ void wgmmaF16(float (&d)[32], uint64_t da, uint64_t db) {
+  asm volatile(
+      "{\n"
+      ".reg .pred p;\n"
+      "setp.ne.b32 p, %34, 0;\n"
+      "wgmma.mma_async.sync.aligned.m64n64k16.f32.f16.f16 "
       "{%0, %1, %2, %3, %4, %5, %6, %7, "
       " %8, %9, %10, %11, %12, %13, %14, %15, "
       " %16, %17, %18, %19, %20, %21, %22, %23, "
@@ -282,11 +410,12 @@ __device__ __forceinline__ void wgmma64(float (&d)[32], uint64_t da, uint64_t db
       : "memory");
 }
 
-// One stage: A rows [row0, row0+BM) and B^T rows [col0, col0+64), K slice
-// [k, k+64), hi and lo planes, into the swizzled layout.
+// One stage: A rows [row0, row0+BM) and B^T rows [col0, col0+64), byte slice
+// [kb, kb+128) of every plane row (K slice of 64 fp16 values, and the
+// matching 128-byte e4m3 cross block), into the swizzled layout.
 template <int WG, int STAGES>
-__device__ __forceinline__ void wgLoadStage(uint32_t st, const Quad& a, const Quad& b,
-                                            size_t P, size_t row0, size_t col0, size_t k) {
+__device__ __forceinline__ void wgLoadStage(uint32_t st, const Mat& a, const Mat& b,
+                                            size_t RB, size_t row0, size_t col0, size_t kb) {
   using Cfg = WgCfg<WG, STAGES>;
   const int tid = threadIdx.x;
 #pragma unroll
@@ -294,32 +423,35 @@ __device__ __forceinline__ void wgLoadStage(uint32_t st, const Quad& a, const Qu
     const int v = tid + it * Cfg::THREADS;
     const int r = v >> 3, c = v & 7;
     const uint32_t s = uint32_t(r * WG_ROW_BYTES + ((c ^ (r & 7)) << 4));
-    const size_t g = (row0 + r) * P + k + size_t(c) * 8;
-    cpAsync16s(st + s, a.hi + g);
-    cpAsync16s(st + Cfg::A_BYTES + s, a.lo + g);
+    const size_t g = (row0 + r) * RB + kb + size_t(c) * 16;
+    cpAsync16s(st + s, a.h + g);
+    cpAsync16s(st + Cfg::A_BYTES + s, a.x + g);
   }
 #pragma unroll
   for (int it = 0; it < (WG_BN * 8) / Cfg::THREADS; ++it) {
     const int v = tid + it * Cfg::THREADS;
     const int r = v >> 3, c = v & 7;
     const uint32_t s = uint32_t(r * WG_ROW_BYTES + ((c ^ (r & 7)) << 4));
-    const size_t g = (col0 + r) * P + k + size_t(c) * 8;
-    cpAsync16s(st + 2 * Cfg::A_BYTES + s, b.hiT + g);
-    cpAsync16s(st + 2 * Cfg::A_BYTES + Cfg::B_BYTES + s, b.loT + g);
+    const size_t g = (col0 + r) * RB + kb + size_t(c) * 16;
+    cpAsync16s(st + 2 * Cfg::A_BYTES + s, b.hT + g);
+    cpAsync16s(st + 2 * Cfg::A_BYTES + Cfg::B_BYTES + s, b.xT + g);
   }
 }
 #endif  // __CUDA_ARCH_FEAT_SM90_ALL
 
-// C = A * B. a: row-major planes used; b: transposed planes used.
-// SPLIT_OUT: write c in all four planes (padded, no bounds); else FP32 out.
+// C = A * B. a: row-major planes (h, x) used; b: transposed planes (hT, xT).
 // INFLIGHT = wgmma commit groups left pending at the end of a k-tile (0 or 1).
 // With INFLIGHT = 1 the tensor pipe keeps executing k-tile kt while the
 // warpgroups pass the barrier, issue the next prefetch and the k-tile kt+1
 // wgmmas; the cp.async lookahead shrinks to STAGES-2 so the slot a prefetch
 // overwrites, (kt-2)%STAGES, is already retired by every warpgroup.
-template <int WG, int STAGES, int INFLIGHT, bool SPLIT_OUT>
+// C = A*B -> FP32 out (leading dim ld, rows/cols < valid written), unscaled
+// back to the true product. If maxOut is non-null, atomically folds max|C|
+// over the written entries into it (used to scale C's split planes).
+template <int WG, int STAGES, int INFLIGHT>
 __global__ void __launch_bounds__(128 * WG, 1)
-wgmmaGemm(Quad a, Quad b, Quad c, float* cOut, size_t P, size_t size) {
+wgmmaGemm(Mat a, Mat b, float* cOut, size_t ld, size_t valid, unsigned int* maxOut,
+          size_t P) {
 #if defined(__CUDA_ARCH_FEAT_SM90_ALL)
   using Cfg = WgCfg<WG, STAGES>;
   extern __shared__ unsigned char wgSmem[];
@@ -328,12 +460,16 @@ wgmmaGemm(Quad a, Quad b, Quad c, float* cOut, size_t P, size_t size) {
 
   const int tid = threadIdx.x;
   const int wg = tid >> 7;
+  const size_t RB = 2 * P;
   const size_t row0 = size_t(blockIdx.y) * Cfg::BM;
   const size_t col0 = size_t(blockIdx.x) * WG_BN;
   const int KT = static_cast<int>(P / WG_BK);
-  float d[32];
+  float dh[32], dx[32];
 #pragma unroll
-  for (int i = 0; i < 32; ++i) d[i] = 0.f;
+  for (int i = 0; i < 32; ++i) {
+    dh[i] = 0.f;
+    dx[i] = 0.f;
+  }
 
   static_assert(INFLIGHT == 0 || INFLIGHT == 1, "INFLIGHT must be 0 or 1");
   static_assert(STAGES >= 2 + INFLIGHT, "need STAGES >= 2 + INFLIGHT");
@@ -342,8 +478,8 @@ wgmmaGemm(Quad a, Quad b, Quad c, float* cOut, size_t P, size_t size) {
 #pragma unroll
   for (int s = 0; s < LOOKAHEAD; ++s) {
     if (s < KT)
-      wgLoadStage<WG, STAGES>(base + s * Cfg::STAGE_BYTES, a, b, P, row0, col0,
-                              size_t(s) * WG_BK);
+      wgLoadStage<WG, STAGES>(base + s * Cfg::STAGE_BYTES, a, b, RB, row0, col0,
+                              size_t(s) * WG_ROW_BYTES);
     asm volatile("cp.async.commit_group;" ::: "memory");
   }
 
@@ -361,22 +497,22 @@ wgmmaGemm(Quad a, Quad b, Quad c, float* cOut, size_t P, size_t size) {
     __syncthreads();
     const int pf = kt + LOOKAHEAD;
     if (pf < KT)
-      wgLoadStage<WG, STAGES>(base + (pf % STAGES) * Cfg::STAGE_BYTES, a, b, P, row0,
-                              col0, size_t(pf) * WG_BK);
+      wgLoadStage<WG, STAGES>(base + (pf % STAGES) * Cfg::STAGE_BYTES, a, b, RB, row0,
+                              col0, size_t(pf) * WG_ROW_BYTES);
     asm volatile("cp.async.commit_group;" ::: "memory");
 
     const uint32_t st = base + (kt % STAGES) * Cfg::STAGE_BYTES;
     const uint32_t aH = st + wg * 64 * WG_ROW_BYTES;
-    const uint32_t aL = aH + Cfg::A_BYTES;
+    const uint32_t aX = aH + Cfg::A_BYTES;
     const uint32_t bH = st + 2 * Cfg::A_BYTES;
-    const uint32_t bL = bH + Cfg::B_BYTES;
+    const uint32_t bX = bH + Cfg::B_BYTES;
     wgFence();
 #pragma unroll
-    for (int kk = 0; kk < WG_BK / 16; ++kk) {
-      const uint32_t off = kk * 32;  // 16 bf16 along K inside the 128B row
-      wgmma64(d, wgDesc(aL + off), wgDesc(bH + off));
-      wgmma64(d, wgDesc(aH + off), wgDesc(bL + off));
-      wgmma64(d, wgDesc(aH + off), wgDesc(bH + off));
+    for (int kk = 0; kk < WG_ROW_BYTES / 32; ++kk) {
+      // 32 bytes along the 128B row: 16 fp16 (hi*hi) / 32 e4m3 (cross block).
+      const uint32_t off = kk * 32;
+      wgmmaF16(dh, wgDesc(aH + off), wgDesc(bH + off));
+      wgmmaE4m3(dx, wgDesc(aX + off), wgDesc(bX + off));
     }
     wgCommit();
     wgWait<INFLIGHT>();
@@ -386,35 +522,37 @@ wgmmaGemm(Quad a, Quad b, Quad c, float* cOut, size_t P, size_t size) {
 
   // Accumulator layout (m64nN f32): warp w of the warpgroup owns rows
   // 16w..16w+15; d[4j+2h+e] is at row (lane/4) + 8h, column 8j + 2(lane%4) + e.
+  // A' = A*2^eA, B' = B*2^eB, so C = (dh + dx*2^-11) * 2^-(eA+eB).
+  const int sh = -(scaleExp(*a.mx) + scaleExp(*b.mx));
   const int lane = tid & 31, w = (tid >> 5) & 3;
+  float lmax = 0.f;
 #pragma unroll
   for (int j = 0; j < WG_BN / 8; ++j) {
 #pragma unroll
     for (int h = 0; h < 2; ++h) {
       const size_t r = row0 + wg * 64 + w * 16 + (lane >> 2) + h * 8;
       const size_t cc = col0 + j * 8 + (lane & 3) * 2;
-      const float v0 = d[4 * j + 2 * h], v1 = d[4 * j + 2 * h + 1];
-      if (SPLIT_OUT) {
-        // Padded rows/cols are exactly zero because padded operands are zero.
-        __nv_bfloat162 hv, lv;
-        splitPair(v0, v1, hv, lv);
-        *reinterpret_cast<__nv_bfloat162*>(c.hi + r * P + cc) = hv;
-        *reinterpret_cast<__nv_bfloat162*>(c.lo + r * P + cc) = lv;
-        c.hiT[cc * P + r] = hv.x;
-        c.hiT[(cc + 1) * P + r] = hv.y;
-        c.loT[cc * P + r] = lv.x;
-        c.loT[(cc + 1) * P + r] = lv.y;
+      const int i0 = 4 * j + 2 * h;
+      const float v0 = ldexpf(fmaf(dx[i0], LO_INV, dh[i0]), sh);
+      const float v1 = ldexpf(fmaf(dx[i0 + 1], LO_INV, dh[i0 + 1]), sh);
+      if (r >= valid || cc >= valid) continue;
+      float* q = cOut + r * ld + cc;
+      if (cc + 1 < valid && (reinterpret_cast<uintptr_t>(q) & 7) == 0) {
+        *reinterpret_cast<float2*>(q) = make_float2(v0, v1);
+        lmax = fmaxf(lmax, fmaxf(fabsf(v0), fabsf(v1)));
       } else {
-        if (r >= size || cc >= size) continue;
-        float* q = cOut + r * size + cc;
-        if (cc + 1 < size && (reinterpret_cast<uintptr_t>(q) & 7) == 0) {
-          *reinterpret_cast<float2*>(q) = make_float2(v0, v1);
-        } else {
-          q[0] = v0;
-          if (cc + 1 < size) q[1] = v1;
+        q[0] = v0;
+        lmax = fmaxf(lmax, fabsf(v0));
+        if (cc + 1 < valid) {
+          q[1] = v1;
+          lmax = fmaxf(lmax, fabsf(v1));
         }
       }
     }
+  }
+  if (maxOut != nullptr) {
+    lmax = warpMax(lmax);
+    if (lane == 0) atomicMax(maxOut, __float_as_uint(lmax));
   }
 #endif  // __CUDA_ARCH_FEAT_SM90_ALL
 }
@@ -573,18 +711,19 @@ void multiplySync(Split a, Split b, Split c, float* out, size_t P, size_t size) 
   }
 }
 
-template <int WG, int STAGES, int INFLIGHT, bool SPLIT_OUT>
-void launchWgmma(Quad a, Quad b, Quad c, float* out, size_t P, size_t size) {
+template <int WG, int STAGES, int INFLIGHT>
+void launchWgmma(Mat a, Mat b, float* out, size_t ld, size_t valid, unsigned int* maxOut,
+                 size_t P) {
   using Cfg = WgCfg<WG, STAGES>;
   static bool configured = false;
   if (!configured) {
-    cudaFuncSetAttribute(wgmmaGemm<WG, STAGES, INFLIGHT, SPLIT_OUT>,
+    cudaFuncSetAttribute(wgmmaGemm<WG, STAGES, INFLIGHT>,
                          cudaFuncAttributeMaxDynamicSharedMemorySize, Cfg::SMEM_BYTES);
     configured = true;
   }
   const dim3 grid(unsigned(P / WG_BN), unsigned(P / Cfg::BM));
-  wgmmaGemm<WG, STAGES, INFLIGHT, SPLIT_OUT><<<grid, Cfg::THREADS, Cfg::SMEM_BYTES>>>(
-      a, b, c, out, P, size);
+  wgmmaGemm<WG, STAGES, INFLIGHT><<<grid, Cfg::THREADS, Cfg::SMEM_BYTES>>>(
+      a, b, out, ld, valid, maxOut, P);
 }
 
 // H2: one-warpgroup 64x64 tiles use 99328 B rather than the former large
@@ -596,15 +735,11 @@ void launchWgmma(Quad a, Quad b, Quad c, float* out, size_t P, size_t size) {
 constexpr size_t WG_LARGE_MIN_CTAS = 4 * 78;
 
 // sm_90a path: C = A*B with A row-major planes and B transposed planes.
-void multiplyWg(Quad a, Quad b, Quad c, float* out, size_t P, size_t size) {
+void multiplyWg(Mat a, Mat b, float* out, size_t ld, size_t valid, unsigned int* maxOut,
+                size_t P) {
   const bool large = (P / WG_BN) * (P / 128) >= WG_LARGE_MIN_CTAS;
-  if (out) {
-    if (large) launchWgmma<1, 3, 1, false>(a, b, c, out, P, size);
-    else       launchWgmma<1, 3, 0, false>(a, b, c, out, P, size);
-  } else {
-    if (large) launchWgmma<1, 3, 1, true>(a, b, c, out, P, size);
-    else       launchWgmma<1, 3, 0, true>(a, b, c, out, P, size);
-  }
+  if (large) launchWgmma<1, 3, 1>(a, b, out, ld, valid, maxOut, P);
+  else       launchWgmma<1, 3, 0>(a, b, out, ld, valid, maxOut, P);
 }
 
 // 1 if the loaded image carries the sm_90a wgmma kernel body. A property of
@@ -625,13 +760,6 @@ bool useWgmma() {
   return g_wgmmaMode == 1;
 }
 
-void multiply(bool wgPath, Quad a, Quad b, Quad c, float* out, size_t P, size_t size) {
-  if (wgPath) {
-    multiplyWg(a, b, c, out, P, size);
-  } else {
-    multiplySync(Split{a.hi, a.lo}, Split{b.hi, b.lo}, Split{c.hi, c.lo}, out, P, size);
-  }
-}
 
 __global__ void identity(float* output, size_t size) {
   const size_t count = size * size;
@@ -656,6 +784,105 @@ bf16* scratchFor(size_t bytes) {
     g_scratchBytes = bytes;
   }
   return g_scratch;
+}
+
+// sm_90a path. Every matrix is held as fp16 hi + e4m3 cross planes scaled by
+// a power of two derived from its max |entry| (computed on device: maxAbs for
+// the input, the producing GEMM's epilogue for intermediates). Non-final
+// GEMMs write FP32 into tmp, then splitScaled builds the next operand.
+void powerWg(const float* in, size_t n, float* out, size_t size, size_t steps,
+             size_t high) {
+  const size_t P = (size + PAD - 1) / PAD * PAD;
+  const size_t plane = 2 * P * P;                   // bytes per plane
+  const int mats = steps > 1 ? 3 : 1;               // input + two ping-pong
+  const size_t slots = steps + 1;                   // max|X| per produced matrix
+  const size_t head = (slots * sizeof(unsigned int) + 1023) / 1024 * 1024;
+  const size_t tmpBytes = steps > 1 ? P * P * sizeof(float) : 0;
+  unsigned char* base = reinterpret_cast<unsigned char*>(
+      scratchFor(head + size_t(mats) * 4 * plane + tmpBytes));
+  if (!base) return;
+  unsigned int* mx = reinterpret_cast<unsigned int*>(base);
+  float* tmp = reinterpret_cast<float*>(base + head + size_t(mats) * 4 * plane);
+  auto matAt = [&](int m, unsigned int* slot) {
+    unsigned char* p = base + head + size_t(m) * 4 * plane;
+    return Mat{p, p + plane, p + 2 * plane, p + 3 * plane, slot};
+  };
+  cudaMemsetAsync(mx, 0, slots * sizeof(unsigned int));
+
+  const dim3 sgrid(unsigned(P / SPLIT_TILE), unsigned(P / SPLIT_TILE));
+  const dim3 sblock(SPLIT_TILE, SPLIT_ROWS);
+  const Mat x = matAt(0, mx);
+  {
+    const size_t count = size * size;
+    size_t blocks = (count / 4 + 255) / 256;
+    if (blocks < 1) blocks = 1;
+    if (blocks > 78 * 8) blocks = 78 * 8;
+    maxAbsKernel<<<unsigned(blocks), 256>>>(in, count, mx);
+    splitScaled<<<sgrid, sblock>>>(in, size, size, P, x);
+  }
+
+  int next = 1;          // ping-pong matrices 1 and 2; 0 is the input
+  size_t slot = 1;
+  Mat current = x;
+  auto step = [&](const Mat rhs) {
+    if (steps == 1) {
+      multiplyWg(current, rhs, out, size, size, nullptr, P);
+    } else {
+      const Mat dst = matAt(next, mx + slot);
+      ++slot;
+      multiplyWg(current, rhs, tmp, P, P, dst.mx, P);
+      splitScaled<<<sgrid, sblock>>>(tmp, P, P, P, dst);
+      current = dst;
+      next = 3 - next;
+    }
+    --steps;
+  };
+  for (size_t bit = high >> 1; bit != 0; bit >>= 1) {
+    step(current);
+    if (n & bit) step(x);
+  }
+}
+
+// Fallback (image without sm_90a): BF16x3 mma.sync on row-major split planes.
+void powerSync(const float* in, size_t n, float* out, size_t size, size_t steps,
+               size_t high) {
+  const size_t P = (size + PAD - 1) / PAD * PAD;
+  const size_t plane = P * P;                       // bf16 elements per plane
+  const int mats = steps > 1 ? 3 : 1;
+  bf16* base = scratchFor(size_t(mats) * 4 * plane * sizeof(bf16));
+  if (!base) return;
+  auto quadAt = [&](int m) {
+    bf16* p = base + size_t(m) * 4 * plane;
+    return Quad{p, p + plane, p + 2 * plane, p + 3 * plane};
+  };
+  const Quad x = quadAt(0);
+  Quad ping[2] = {x, x};
+  if (mats == 3) {
+    ping[0] = quadAt(1);
+    ping[1] = quadAt(2);
+  }
+  {
+    const dim3 grid(unsigned(P / SPLIT_TILE), unsigned(P / SPLIT_TILE));
+    splitInput<<<grid, dim3(SPLIT_TILE, SPLIT_ROWS)>>>(in, x, size, P);
+  }
+  unsigned int next = 0;
+  Quad current = x;
+  auto step = [&](const Quad rhs) {
+    if (steps == 1) {
+      multiplySync(Split{current.hi, current.lo}, Split{rhs.hi, rhs.lo},
+                   Split{current.hi, current.lo}, out, P, size);
+    } else {
+      multiplySync(Split{current.hi, current.lo}, Split{rhs.hi, rhs.lo},
+                   Split{ping[next].hi, ping[next].lo}, nullptr, P, size);
+      current = ping[next];
+      next ^= 1;
+    }
+    --steps;
+  };
+  for (size_t bit = high >> 1; bit != 0; bit >>= 1) {
+    step(current);
+    if (n & bit) step(x);
+  }
 }
 } // namespace
 
@@ -685,45 +912,11 @@ extern "C" void solution(const float* input_matrix, const size_t n,
     if (p & 1) ++steps;
   }
 
-  const bool wgPath = useWgmma();
-  const size_t P = (size + PAD - 1) / PAD * PAD;
-  const size_t plane = P * P;                       // bf16 elements per plane
-  const int mats = steps > 1 ? 3 : 1;               // input + two ping-pong
-  bf16* base = scratchFor(size_t(mats) * 4 * plane * sizeof(bf16));
-  if (!base) return;
-  auto quadAt = [&](int m) {
-    bf16* p = base + size_t(m) * 4 * plane;
-    return Quad{p, p + plane, p + 2 * plane, p + 3 * plane};
-  };
-  const Quad x = quadAt(0);
-  Quad ping[2] = {x, x};
-  if (mats == 3) {
-    ping[0] = quadAt(1);
-    ping[1] = quadAt(2);
-  }
-
-  // The input is fully consumed into x before any write to output_matrix,
-  // so input_matrix == output_matrix is safe.
-  {
-    const dim3 grid(unsigned(P / SPLIT_TILE), unsigned(P / SPLIT_TILE));
-    splitInput<<<grid, dim3(SPLIT_TILE, SPLIT_ROWS)>>>(input_matrix, x, size, P);
-  }
-
-  unsigned int next = 0;
-  Quad current = x;
-  auto step = [&](Quad rhs) {
-    const bool last = (steps == 1);
-    if (last) {
-      multiply(wgPath, current, rhs, current, output_matrix, P, size);
-    } else {
-      multiply(wgPath, current, rhs, ping[next], nullptr, P, size);
-      current = ping[next];
-      next ^= 1;
-    }
-    --steps;
-  };
-  for (size_t bit = high >> 1; bit != 0; bit >>= 1) {
-    step(current);
-    if (n & bit) step(x);
+  // In both paths the input is fully consumed into split planes before any
+  // write to output_matrix, so input_matrix == output_matrix is safe.
+  if (useWgmma()) {
+    powerWg(input_matrix, n, output_matrix, size, steps, high);
+  } else {
+    powerSync(input_matrix, n, output_matrix, size, steps, high);
   }
 }
