@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import tomllib
 from pathlib import Path
@@ -85,12 +86,25 @@ def _git(*args, cwd=None, timeout=600) -> subprocess.CompletedProcess:
 
 
 def fetch_one(ref: dict, slug: str) -> dict:
-    """稀疏检出 ref 的文件。返回更新后的 ref（含 commit/license/status/files）。"""
+    """稀疏检出 ref 的文件。多道题并行准备时同一仓库串行（文件锁）。"""
+    import fcntl
+    VENDOR.mkdir(parents=True, exist_ok=True)
+    with open(VENDOR / f".{ref['repo'].replace('/', '__')}.lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        return _fetch_one(ref, slug)
+
+
+def _fetch_one(ref: dict, slug: str) -> dict:
     repo = ref["repo"]
     paths = [p.replace("{slug}", slug) for p in ref.get("paths", [])]
     d = local_dir(repo)
     url = f"https://github.com/{repo}"
     try:
+        stale = d / ".git" / "index.lock"
+        if stale.exists():  # 持锁时还在的 index.lock 一定是之前中断的残留
+            stale.unlink()
+        if (d / ".git").is_dir() and _git("rev-parse", "HEAD", cwd=d).returncode:
+            shutil.rmtree(d)  # 上次 clone 中途被打断
         if not (d / ".git").is_dir():
             d.parent.mkdir(parents=True, exist_ok=True)
             r = _git("clone", "-q", "--depth", "1", "--filter=blob:none", "--no-checkout", url, str(d))
@@ -109,7 +123,7 @@ def fetch_one(ref: dict, slug: str) -> dict:
         prev = _git("sparse-checkout", "list", cwd=d).stdout.split()
         want = sorted(set(prev) | set(paths) | set(lic))
         _git("sparse-checkout", "set", "--no-cone", *want, cwd=d)
-        r = _git("checkout", "-q", "HEAD", cwd=d)
+        r = _git("read-tree", "-mu", "HEAD", cwd=d)
         if r.returncode:
             return {**ref, "status": f"checkout failed: {r.stderr.strip()[-200:]}"}
     except subprocess.TimeoutExpired:
@@ -159,18 +173,26 @@ def files(slug: str, roles=ROLES) -> list[str]:
 # ---------- 兜底选择 ----------
 
 def keyword_pick(slug: str, text: str, limit: int = 3) -> list[dict]:
-    """按 catalog 关键词给题面打分；至少一个 seed + 若干 oracle。"""
-    low = (slug + " " + text).lower()
+    """按 catalog 关键词给题面打分（题名命中权重高）。只返回真正相关的条目；无关时返回空，不硬塞错误的 seed。"""
+    low = text.lower()
+    name = slug.lower().replace("_", "-")
     scored = []
-    for name, e in catalog().items():
+    for key, e in catalog().items():
         if e.get("match") == ["*"]:
             continue
-        score = sum(low.count(k) for k in e.get("match", []))
-        if score:
-            scored.append((score, name, e))
+        score = sum(5 * (k in name) + low.count(k) for k in e.get("match", []))
+        if score >= 2:
+            scored.append((score, key, e))
     scored.sort(key=lambda x: -x[0])
-    picked = [e for _, _, e in scored if e["role"] == "seed"][:1]
-    picked += [e for _, _, e in scored if e["role"] in ("oracle", "related") and e not in picked][:limit - len(picked)]
+    picked, seen = [], set()
+    for want in ("seed", None):
+        for _, key, e in scored:
+            if key in seen or (want and e["role"] != want) or len(picked) >= limit:
+                continue
+            if want == "seed" and picked:
+                break
+            picked.append(e)
+            seen.add(key)
     return [{"repo": e["repo"], "role": e["role"], "paths": e["paths"], "why": "关键词兜底：" + e["why"]} for e in picked]
 
 

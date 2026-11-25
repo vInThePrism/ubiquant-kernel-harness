@@ -15,21 +15,21 @@ repo = "siboehm/SGEMM_CUDA"
 role = "seed"
 paths = ["src/kernels/10_kernel_warptiling.cuh", "src/kernels/9_kernel_autotuned.cuh", "src/kernels/12_kernel_double_buffering.cuh", "src/runner.cu"]
 why = "FP32 SGEMM，纯 CUDA 无依赖，warptiling 版约 cuBLAS 90%+。FP32 矩阵乘/幂/批量 GEMM 的首选种子。MIT。"
-match = ["matmul", "gemm", "matrix", "fp32", "float", "power", "linear"]
+match = ["matmul", "gemm", "matrix multiplication", "matrix power", "matrix-power", "sgemm", "a^n", "a @ b", "a×b", "a \\times"]
 
 [fast-cu]
 repo = "pranjalssh/fast.cu"
 role = "seed"
 paths = ["h100/matmul/matmul_10.cuh", "h100/matmul/matmul_11.cuh", "h100/matmul/matmul_12.cuh", "h100/matmul.cu"]
 why = "H100 BF16 GEMM，纯 CUDA 手写 WGMMA + TMA + warp specialization，无 CUTLASS，超过 cuBLAS。BF16/FP16 GEMM 种子。MIT。"
-match = ["matmul", "gemm", "bf16", "fp16", "half", "wgmma", "tma", "hopper"]
+match = ["matmul", "gemm", "matrix multiplication", "wgmma"]
 
 [cuda-hgemm]
 repo = "Bruce-Lee-LY/cuda_hgemm"
 role = "seed"
 paths = ["src/mma/mma_async_stage4.cu", "src/mma/mma_async_stage3.cu", "src/main.cu"]
 why = "FP16 HGEMM，mma.sync PTX + cp.async 多级流水，自包含。MIT。"
-match = ["gemm", "matmul", "fp16", "half"]
+match = ["hgemm", "gemm", "matmul"]
 
 [deepgemm]
 repo = "deepseek-ai/DeepGEMM"
@@ -43,14 +43,14 @@ repo = "NVIDIA/cutlass"
 role = "oracle"
 paths = ["examples/python/CuTeDSL/cute/hopper/kernel/dense_gemm/dense_gemm_persistent.py", "examples/python/CuTeDSL/cute/hopper/kernel/attention/fmha.py", "examples/python/CuTeDSL/cute/hopper/kernel/cta_norm/cta_norm.py", "examples/python/CuTeDSL/cute/hopper/kernel/grouped_gemm/grouped_gemm.py", "examples/27_ampere_3xtf32_fast_accurate_tensorop_gemm/27_ampere_3xtf32_fast_accurate_tensorop_gemm.cu"]
 why = "NVIDIA 官方 Hopper CuTe DSL 示例（平台支持 CuTe DSL 4.3.5）与 3xTF32（用 tensor core 做 FP32 精度 GEMM）。BSD-3。"
-match = ["gemm", "matmul", "matrix", "float", "attention", "norm", "grouped", "moe", "fp32", "tf32", "cute"]
+match = ["gemm", "matmul", "matrix multiplication", "matrix-power", "attention", "rmsnorm", "grouped", "moe", "tf32"]
 
 [thunderkittens]
 repo = "HazyResearch/ThunderKittens"
 role = "oracle"
 paths = ["kernels/gemm/bf16_h100/bf16_h100_gemm.cu", "kernels/attention/mha_h100/mha_h100.cu", "kernels/layernorm/layernorm.cu"]
 why = "H100 tile 原语写的 GEMM/attention/layernorm，依赖自家头文件。MIT。"
-match = ["attention", "gemm", "layernorm", "norm", "hopper"]
+match = ["attention", "layernorm"]
 
 [flash-attention-3]
 repo = "Dao-AILab/flash-attention"
@@ -64,21 +64,21 @@ repo = "flashinfer-ai/flashinfer"
 role = "related"
 paths = ["include/flashinfer/norm.cuh", "include/flashinfer/activation.cuh", "include/flashinfer/attention/hopper/mainloop.cuh", "include/flashinfer/sampling.cuh"]
 why = "推理算子库：norm、activation、Hopper attention、采样。Apache-2.0。"
-match = ["norm", "rmsnorm", "activation", "silu", "swiglu", "gelu", "attention", "sampling", "topk"]
+match = ["rmsnorm", "layernorm", "silu", "swiglu", "gelu", "attention", "sampling", "top-k", "topk"]
 
 [vllm-csrc]
 repo = "vllm-project/vllm"
 role = "seed"
 paths = ["csrc/activation_kernels.cu", "csrc/layernorm_kernels.cu", "csrc/moe/moe_align_sum_kernels.cu", "csrc/moe/grouped_topk_kernels.cu"]
 why = "vLLM 的自包含 CUDA 算子：activation（silu_and_mul 等）、layernorm、MoE 对齐/路由。Apache-2.0。"
-match = ["silu", "swiglu", "gelu", "activation", "layernorm", "rmsnorm", "norm", "moe", "topk", "routing"]
+match = ["silu", "swiglu", "gelu", "activation", "layernorm", "rmsnorm", "moe", "topk", "routing"]
 
 [quack]
 repo = "Dao-AILab/quack"
 role = "seed"
 paths = ["quack/rmsnorm.py", "quack/softmax.py", "quack/cross_entropy.py", "quack/activation.py"]
 why = "CuTe DSL 写的显存带宽受限算子（norm/softmax/CE），接近带宽上限。Apache-2.0。"
-match = ["softmax", "norm", "rmsnorm", "layernorm", "cross", "entropy", "loss", "kl", "reduction", "cute"]
+match = ["softmax", "rmsnorm", "layernorm", "cross entropy", "cross-entropy", "kl", "loss", "reduction"]
 
 [flashmla]
 repo = "deepseek-ai/FlashMLA"
@@ -86,3 +86,31 @@ role = "oracle"
 paths = ["csrc"]
 why = "DeepSeek Hopper MLA / 稀疏 attention 内核。MIT。"
 match = ["mla", "sparse", "indexer", "dsa", "decode"]
+
+[pytorch-aten-cuda]
+repo = "pytorch/pytorch"
+role = "seed"
+paths = ["aten/src/ATen/native/cuda/DilatedMaxPool3d.cu", "aten/src/ATen/native/cuda/AveragePool3d.cu", "aten/src/ATen/native/cuda/DilatedMaxPool2d.cu"]
+why = "PyTorch 官方 CUDA 池化内核（max/avg pool 3d/2d），正确性标杆、结构清晰，平台参考实现就是调用它们。BSD-3。"
+match = ["pool", "pooling", "max-pool", "maxpool", "avg-pool", "avgpool", "kernel_size", "stride", "dilation"]
+
+[pytorch-aten-reduce]
+repo = "pytorch/pytorch"
+role = "related"
+paths = ["aten/src/ATen/native/cuda/SoftMax.cu", "aten/src/ATen/native/cuda/Reduce.cuh", "aten/src/ATen/native/cuda/layer_norm_kernel.cu", "aten/src/ATen/native/cuda/Normalization.cuh"]
+why = "PyTorch 的 softmax / 归约 / layernorm / batchnorm CUDA 内核。BSD-3。"
+match = ["softmax", "reduction", "reduce", "sum", "mean", "layernorm", "batchnorm", "norm"]
+
+[raft-mst]
+repo = "rapidsai/raft"
+role = "seed"
+paths = ["cpp/include/raft/sparse/solver/detail/mst_kernels.cuh", "cpp/include/raft/sparse/solver/detail/mst_solver_inl.cuh", "cpp/include/raft/sparse/solver/mst_solver.cuh"]
+why = "RAPIDS RAFT 的 GPU Borůvka 最小生成树（cuGraph 用的就是它）：每轮每个分量选最小出边、合并、颜色传播。依赖 raft 头文件，需改写成自包含。Apache-2.0。"
+match = ["spanning tree", "spanning-tree", "mst", "boruvka", "kruskal", "prim", "graph", "edges", "vertices", "connected components"]
+
+[gunrock-mst]
+repo = "gunrock/gunrock"
+role = "oracle"
+paths = ["include/gunrock/algorithms/mst.hxx", "examples/algorithms/mst/mst.cu"]
+why = "Gunrock 的 GPU MST（Borůvka 变体），另一种数据流组织。Apache-2.0。"
+match = ["spanning tree", "spanning-tree", "mst", "boruvka", "graph"]

@@ -40,6 +40,7 @@ def main(argv=None) -> int:
     ap.add_argument("--agent", default="claude", help="scout 用的 agent（会选 <agent>-scout 条目，可联网）")
     ap.add_argument("--timeout", type=int, default=1200)
     ap.add_argument("--no-scout", action="store_true", help="只用 catalog 关键词兜底")
+    ap.add_argument("--force", action="store_true", help="已有参考也重新 scout")
     a = ap.parse_args(argv)
     if a.cmd == "catalog":
         print(json.dumps({k: {"repo": v["repo"], "role": v["role"]} for k, v in catalog().items()}, ensure_ascii=False))
@@ -57,11 +58,17 @@ def main(argv=None) -> int:
 
     # prepare
     log = []
-    if has_seed(load(slug)) and files(slug, ("seed",)):
+    if has_seed(load(slug)) and files(slug, ("seed",)) and not a.force:
         log.append("已有可用参考，跳过 scout")
     else:
         if not a.no_scout:
-            log.append(scout(slug, a.agent, a.timeout))
+            msg = scout(slug, a.agent, a.timeout)
+            log.append(msg)
+            if not refs_path(slug).is_file() or not any(r.get("role") == "seed" for r in load(slug)):
+                for other in ("claude", "codex"):  # 一个 agent 登录失效或没给出 seed，换另一个
+                    if other != a.agent:
+                        log.append(scout(slug, other, a.timeout))
+                        break
         refs = load(slug)
         if not any(r["repo"] == "tensara/problems" for r in refs):
             refs.insert(0, spec_ref(slug))
@@ -69,9 +76,8 @@ def main(argv=None) -> int:
         refs = fetch(slug)
         if not has_seed(refs):  # scout 没给出能用的 seed：关键词兜底，保证一定有强 base
             text = _spec_text(slug)
-            extra = [r for r in keyword_pick(slug, text) if r["repo"] not in {x["repo"] for x in refs}]
-            if not any(r["role"] == "seed" for r in extra):
-                extra = [r for r in keyword_pick(slug, text + " matmul gemm fp32") if r["role"] == "seed"][:1] + extra
+            extra = [r for r in keyword_pick(slug, text) if r["repo"] not in {x["repo"] for x in refs}
+                     or r["paths"] != next((x["paths"] for x in refs if x["repo"] == r["repo"]), None)]
             save(slug, [{k: v for k, v in r.items() if k != "files"} for r in refs] + extra)
             refs = fetch(slug)
             log.append("scout 未给出可用 seed，按关键词兜底")
@@ -81,7 +87,8 @@ def main(argv=None) -> int:
     out = {"problem": slug, "log": log, "seed_files": files(slug, ("seed",)), "oracle_files": oracle,
            "refs": [{k: r.get(k) for k in ("repo", "role", "status", "license")} for r in refs]}
     print(json.dumps(out, ensure_ascii=False))
-    return 0 if out["seed_files"] else 1
+    # 没有 seed 也继续：种子 agent 按 spec + related 参考实现（不硬塞不相关的 seed）
+    return 0 if (out["seed_files"] or files(slug, ("related", "spec"))) else 1
 
 
 def _spec_text(slug: str) -> str:

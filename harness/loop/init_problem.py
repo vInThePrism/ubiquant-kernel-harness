@@ -21,7 +21,8 @@ from autosubmit.parsers import parse_problem_url
 
 REPO = Path(__file__).resolve().parents[2]
 
-SEED_PROMPT = """读 AGENTS.md、{d}/spec/problem.md（平台题目页的文本）、{d}/spec/{starter}（平台给的起始代码）和 {d}/refs.toml（已检出的开源强参考，文件在 vendor/refs/ 下）。**不要从零写**：以 role = "seed" 的参考为基础移植。
+SEED_PROMPT = """读 AGENTS.md、{d}/spec/problem.md（平台题目页的文本）、{d}/spec/{starter}（平台给的起始代码）和 {d}/refs.toml（已检出的开源强参考，文件在 vendor/refs/ 下）。**不要从零写**：以 role = "seed" 的参考为基础移植；如果 seed 和本题算法明显不是一回事（例如给图算法题配了 GEMM），忽略它，改用 oracle/related 参考的算法结构，参考都不适用时按题面实现成熟的标准 GPU 算法。
+**不要因为歧义而退出**：平台题面（spec/problem.md、starter）是唯一权威；与 tensara 的 def.py 或参考实现冲突时按平台题面实现，把冲突写进 notes.md 的「待人类确认」，然后继续把解写完。
 {refs}
 只做下面几件事，然后退出：
 1) 写 {d}/notes.md：函数签名、数据类型与内存布局、算子的精确数学定义、所有测试 shape、基础分与标程耗时（若题面给出）、题面实现约束、待人类确认；再写「参考来源」一节：用了哪个仓库哪个文件（commit、许可证）、它和本题的差异、移植时改了什么。用自己的话写，不复制题面原文。spec 参考（tensara/problems 的 def.py）给出平台同源的签名、测试 shape 和参考实现，用来核对语义。
@@ -94,7 +95,7 @@ def main(argv=None) -> int:
     starter = "starter" + (".cu" if args.lang == "cuda" else ".py")
     if not args.refetch_only and args.refs:
         # 先准备开源强参考：scout（可联网）→ git 检出 → 关键词兜底；保证有一个强 base 可移植
-        scout = args.scout_agent or ("claude" if shutil.which("claude") else args.agent)
+        scout = args.scout_agent or args.agent
         r = subprocess.run([sys.executable, "-m", "harness.refs", "prepare", "--problem", slug, "--agent", scout],
                            cwd=REPO, capture_output=True, text=True)
         print(r.stdout.strip()[-1500:], flush=True)

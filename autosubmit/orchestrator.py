@@ -59,9 +59,29 @@ def pick_agents(choice: str) -> str:
     return have[0]  # 默认 codex 跑搜索，省 Claude 额度；两个都想用：--agent codex,claude
 
 
+_HEALTH: dict[str, bool] = {}
+
+
+def agent_ok(name: str) -> bool:
+    """命令行装了且登录有效（claude 的 OAuth 过期时 -p 会直接失败）。结果缓存。"""
+    if name not in _HEALTH:
+        ok = bool(shutil.which(name))
+        if ok and name == "claude":
+            try:
+                r = subprocess.run(["claude", "-p", "reply with the single word OK"], capture_output=True,
+                                   text=True, timeout=120)
+                ok = r.returncode == 0 and "auth" not in (r.stdout + r.stderr).lower()
+            except (OSError, subprocess.TimeoutExpired):
+                ok = False
+            if not ok:
+                say("⚠ claude 命令行登录已失效：先用 codex 顶替。修复：终端运行 claude，输入 /login 重新登录，然后重新双击。")
+        _HEALTH[name] = ok
+    return _HEALTH[name]
+
+
 def teacher(agents: list[str]) -> str:
-    """设计类工作（teacher、反思）优先用 claude；没装就用搜索 agent。"""
-    return "claude" if shutil.which("claude") else agents[0]
+    """设计类工作（找参考、teacher、反思）优先用 claude；不可用就用搜索 agent。"""
+    return "claude" if agent_ok("claude") else agents[0]
 
 
 # ---------- 名额与成绩（都从平台日志算，重启不丢） ----------
@@ -135,7 +155,7 @@ def seed_all(contest: str, slugs: list[str], agents: list[str], lang: str) -> li
 
     def work(slug: str) -> None:
         url = f"https://competition.iquestlab.com/contests/{contest}/problems/{slug}"
-        for agent in agents + [a for a in ("codex", "claude") if a not in agents and shutil.which(a)]:
+        for agent in [a for a in agents if agent_ok(a)] + [a for a in ("codex", "claude") if a not in agents and agent_ok(a)]:
             log = LOGS / f"auto-seed-{slug}-{agent}.log"
             cmd = hooks.command("seed", url=url, contest=contest, slug=slug, agent=agent, teacher=teacher(agents),
                                 lang=lang)

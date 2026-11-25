@@ -39,7 +39,7 @@ def test_implementation_still_accepts_hook_arguments():
                  "--evolve", "--evolve-accept", "--auto-distill", "--teacher-agent", "--reflect-agent"):
         assert flag in loop, flag
     seed = _help("harness.loop.init_problem")
-    for flag in ("--agent", "--lang", "--skip-fetch"):
+    for flag in ("--agent", "--lang", "--skip-fetch", "--scout-agent"):
         assert flag in seed, flag
 
 
