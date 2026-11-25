@@ -196,6 +196,7 @@ class Runner:
         self.idle_launches: dict[str, int] = {s: 0 for s in slugs}
         self.crashes: dict[str, int] = {s: 0 for s in slugs}
         self.cooldown: dict[str, float] = {}
+        self.phase_announced = 1
         self.best_seen = {s: best(contest, s).get("total_us") for s in slugs}
         self.start_rows = len(platform_rows(contest))
         self.limits = {"contest": contest, "total": budget,
@@ -212,8 +213,26 @@ class Runner:
         t, b = target_us(slug), best(self.contest, slug).get("total_us")
         return bool(t and b and b <= t)
 
+    # ---------- 两阶段：先把每道题做到满分（1500），再一起往更快搜 ----------
+    def phase1(self) -> bool:
+        """还有题没满分（且没被放弃）就是第一阶段。"""
+        return any(not self.reached(s) for s in self.slugs if s not in self.done)
+
+    def cap(self, slug: str) -> int | None:
+        """本题当前可用的提交上限。第一阶段：满分题暂停，它们剩下的名额平均分给没满分的题。"""
+        if not self.per_problem:
+            return None
+        if not self.phase1():
+            return self.per_problem
+        if self.reached(slug):
+            return used(self.contest, slug)  # 暂停：不再分配
+        lagging = [s for s in self.slugs if s not in self.done and not self.reached(s)]
+        spare = sum(max(0, self.per_problem - used(self.contest, s)) for s in self.slugs
+                    if s not in lagging)
+        return self.per_problem + spare // max(1, len(lagging))
+
     def launch(self, slug: str, allowance: int) -> None:
-        t = target_us(slug)
+        t = target_us(slug) if self.phase1() else None  # 第一阶段到满分即停；第二阶段不设目标
         start = used(self.contest, slug)
         self.limits["per_problem"][slug] = start + allowance  # 稳定层硬上限：实现层多交也会被拒
         quota.write_limits(self.limits)
@@ -274,13 +293,16 @@ class Runner:
 
     def write_status(self) -> None:
         lines = [f"# {self.contest} 自动搜索状态（{time.strftime('%m-%d %H:%M:%S')}）", "",
+                 ("阶段 1：先把每道题做到满分 1500，满分题的剩余名额分给其他题" if self.phase1()
+                  else "阶段 2：全部满分，继续提速冲排名"), "",
                  f"已用提交 {used(self.contest)}/{self.budget}", "",
-                 "| 题目 | 最好总耗时 μs | 分数 | 1.5 倍封顶目标 μs | 已用提交 | 状态 |", "|---|---|---|---|---|---|"]
+                 "| 题目 | 最好总耗时 μs | 分数 | 满分所需 μs | 已用/可用提交 | 状态 |", "|---|---|---|---|---|---|"]
         for s in self.slugs:
             b, t = best(self.contest, s), target_us(s)
-            state = self.done.get(s) or ("搜索中" if s in self.procs else "排队")
+            state = self.done.get(s) or ("搜索中" if s in self.procs else
+                                         ("已满分，等其他题满分后再提速" if self.phase1() and self.reached(s) else "排队"))
             lines.append(f"| {s} | {b.get('total_us', '—')} | {b.get('points', '—')} | "
-                         f"{f'{t:.1f}' if t else '—'} | {used(self.contest, s)} | {state} |")
+                         f"{f'{t:.1f}' if t else '—'} | {used(self.contest, s)}/{self.cap(s) if self.cap(s) is not None else '—'} | {state} |")
         STATUS.parent.mkdir(parents=True, exist_ok=True)
         STATUS.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -302,22 +324,34 @@ class Runner:
             if avail <= 0 and not self.procs:
                 say("提交名额用完。")
                 break
+            phase1 = self.phase1()
+            if phase1:  # 第一阶段只跑没满分的题
+                waiting = [s for s in waiting if not self.reached(s)]
+            elif self.phase_announced != 2:
+                self.phase_announced = 2
+                say("✓ 所有题都已满分（1500），进入第二阶段：继续往更快搜，提高排名。")
+            # 名额用完的题不再启动（cap 随阶段变化，所以每次重新算，不永久标记）
+            waiting = [s for s in waiting if self.cap(s) is None or used(self.contest, s) < self.cap(s)]
+            if phase1 and not waiting and not self.procs and not cooling and \
+                    all(self.reached(s) or (self.cap(s) is not None and used(self.contest, s) >= self.cap(s))
+                        for s in self.slugs if s not in self.done):
+                # 没满分的题名额都用完了：直接进入第二阶段，把剩下名额给已满分的题继续提速
+                for s in self.slugs:
+                    if s not in self.done and not self.reached(s):
+                        self.done[s] = "名额用完，未达满分"
+                continue
             if not waiting and not self.procs and not cooling:
-                say("所有题目都已完成。")
+                say("所有题目的名额都已用完。")
                 break
             # 已用名额少的题先跑
             waiting.sort(key=lambda s: used(self.contest, s))
-            if self.per_problem:
-                for slug in list(waiting):
-                    if used(self.contest, slug) >= self.per_problem:
-                        self.done[slug] = f"每题 {self.per_problem} 次已用完"
-                        waiting.remove(slug)
             while waiting and len(self.procs) < self.parallel and avail > 0:
                 slug = waiting.pop(0)
                 share = max(1, avail // (len(waiting) + 1))
-                if self.per_problem:
-                    share = min(share, self.per_problem - used(self.contest, slug))
-                self.launch(slug, min(share, avail))
+                if (c := self.cap(slug)) is not None:
+                    share = min(share, c - used(self.contest, slug))
+                if share > 0:
+                    self.launch(slug, min(share, avail))
                 avail = self.available()
             time.sleep(10)
         self.write_status()

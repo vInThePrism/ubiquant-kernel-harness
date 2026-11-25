@@ -1,7 +1,8 @@
 # 稳定层调用实现层的唯一地方。实现层可以随便重写，只要这三条命令的语义不变：
 #   seed   ：为一道已抓好题面的题写 notes.md 与正确优先的种子解；退出码 0 = 解文件存在且通过 lint
 #   search ：对一道题循环“生成候选 → 经 python -m autosubmit submit 提交 → 保留/回滚”；
-#            提交只能走 autosubmit（名额由稳定层强制），自身用完 {allowance} 次或达到 {target_us} 后退出
+#            提交只能走 autosubmit（名额由稳定层强制），自身用完 {allowance} 次后退出；
+#            给了 {target_us}（第一阶段=满分所需耗时）时达到即退出，第二阶段不给
 #   lint   ：平台等价静态检查；退出码非 0 时 autosubmit 拒绝提交
 # 可用占位符：{python} {url} {contest} {slug} {agent} {agents} {teacher} {lang} {rounds} {allowance} {target_us} {file}
 #   {teacher}：设计类工作（ForgeKernel teacher、反思）用的 agent，装了 claude 就是 claude，否则同 {agent}
@@ -10,7 +11,7 @@
 seed   = ["{python}", "-m", "harness.loop.init_problem", "{url}", "--agent", "{agent}", "--lang", "{lang}", "--skip-fetch",
           "--scout-agent", "{teacher}"]
 search = ["{python}", "-m", "harness.loop", "--problem", "{slug}", "--agent", "{agents}", "--lang", "{lang}",
-          "--rounds", "{rounds}", "--max-submissions", "{allowance}",
+          "--rounds", "{rounds}", "--max-submissions", "{allowance}", "?--target-us={target_us}",
           # 2026-11-25 精简：teacher/蒸馏/自进化在无 GPU 的平台轨上只烧 token 不出结果，默认关闭；反思仍开
           "--reflect-agent", "{teacher}"]
 lint   = ["{python}", "-m", "harness.lint", "--lang", "{lang}", "{file}"]

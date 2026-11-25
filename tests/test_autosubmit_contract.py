@@ -96,3 +96,23 @@ def test_identical_source_is_never_submitted_twice(tmp_path):
                         "--lang", "cuda", "--file", str(src), "--log", str(log)], cwd=ROOT, capture_output=True, text=True, env=env)
     out = json.loads(p.stdout.splitlines()[-1])
     assert out["cached"] and out["status"] == "WRONG_ANSWER" and len(log.read_text().splitlines()) == 1
+
+
+def test_two_phase_budget(tmp_path, monkeypatch):
+    from autosubmit import orchestrator as orch
+    log = tmp_path / "r.jsonl"
+    rows = [{"cmd": "submit", "contest": "c", "problem": "a", "status": "ACCEPTED", "total_us": 10.0, "points": 1500}] * 2 \
+         + [{"cmd": "submit", "contest": "c", "problem": "b", "status": "ACCEPTED", "total_us": 99.0, "points": 500}] * 4
+    log.write_text("\n".join(json.dumps(r) for r in rows))
+    monkeypatch.setattr(orch, "RESULTS", log)
+    monkeypatch.setattr(orch, "target_us", lambda s: 20.0)
+    monkeypatch.setattr(budget, "LIMITS", tmp_path / "lim.json")
+    monkeypatch.setattr(budget, "write_limits", lambda *a, **k: None)
+    r = orch.Runner("c", ["a", "b", "c3"], 100, ["codex"], 1, 2, "cuda", per_problem=10)
+    assert r.phase1()
+    assert r.cap("a") == 2                      # 满分题暂停
+    assert r.cap("b") == 10 + 8 // 2            # a 剩下的 8 次平分给 b、c3
+    rows = [dict(x, total_us=10.0) for x in rows]
+    log.write_text("\n".join(json.dumps(x) for x in rows))
+    r.done["c3"] = "x"
+    assert not r.phase1() and r.cap("a") == 10   # 全部满分：第二阶段恢复每题上限
