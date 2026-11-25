@@ -68,7 +68,7 @@ def test_profile_range_and_missing_sol():
 def test_loop_cli_accept_reject_resume(tmp_path, lang, suffix, comment):
     # Real driver, subprocess agent, lint, Git promotion and JSONL. Only GPU workers are fixtures.
     root = Path(__file__).resolve().parents[1]
-    for directory in ("harness", "problems/gemm-relu"):
+    for directory in ("harness", "autosubmit", "problems/gemm-relu"):
         shutil.copytree(root / directory, tmp_path / directory, ignore=shutil.ignore_patterns("__pycache__"))
     for name in ("AGENTS.md", ".gitignore"):
         shutil.copy(root / name, tmp_path / name)
@@ -132,7 +132,7 @@ def test_profile_cli_queries_then_collects_only_supported_metrics(tmp_path, monk
 
 def test_loop_forks_losing_case_winner_and_compares_to_incumbent(tmp_path):
     root = Path(__file__).resolve().parents[1]
-    for directory in ("harness", "problems/gemm-relu"):
+    for directory in ("harness", "autosubmit", "problems/gemm-relu"):
         shutil.copytree(root / directory, tmp_path / directory, ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(root / ".gitignore", tmp_path)
     (tmp_path / "harness/local/__main__.py").write_text("""

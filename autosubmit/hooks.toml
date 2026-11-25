@@ -1,0 +1,12 @@
+# 稳定层调用实现层的唯一地方。实现层可以随便重写，只要这三条命令的语义不变：
+#   seed   ：为一道已抓好题面的题写 notes.md 与正确优先的种子解；退出码 0 = 解文件存在且通过 lint
+#   search ：对一道题循环“生成候选 → 经 python -m autosubmit submit 提交 → 保留/回滚”；
+#            提交只能走 autosubmit（名额由稳定层强制），自身用完 {allowance} 次或达到 {target_us} 后退出
+#   lint   ：平台等价静态检查；退出码非 0 时 autosubmit 拒绝提交
+# 可用占位符：{python} {url} {contest} {slug} {agent} {agents} {lang} {rounds} {allowance} {target_us} {file}
+# 以 "?" 开头的参数仅在对应占位符非空时保留（"?--target-us={target_us}"）。
+
+seed   = ["{python}", "-m", "harness.loop.init_problem", "{url}", "--agent", "{agent}", "--lang", "{lang}", "--skip-fetch"]
+search = ["{python}", "-m", "harness.loop", "--problem", "{slug}", "--agent", "{agents}", "--lang", "{lang}",
+          "--rounds", "{rounds}", "--max-submissions", "{allowance}", "?--target-us={target_us}"]
+lint   = ["{python}", "-m", "harness.lint", "--lang", "{lang}", "{file}"]

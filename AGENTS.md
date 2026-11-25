@@ -10,6 +10,7 @@
 
 ## 硬规则
 1. 只修改本轮指令指定的解文件、该题 `notes.md`、`round_report.md`、`scratch/`。其他一律不动。
+   `autosubmit/`、`开始比赛.command` 是冻结的提交层（见 `autosubmit/CONTRACT.md`），任何情况下都不改。
 2. 禁止：Thrust、`std::sort`/`std::stable_sort`/`qsort`；Python 系里任何位置出现 `torch.` / `import torch`、dunder 内省（如 `__version__`）、`exec`/`eval`/文件/网络/子进程。
 3. 不针对评测器投机：不缓存输入输出、不依赖固定 shape/种子、不绕过题面实现约束。数值通过不豁免题面约束。
 4. 每轮一个改动假设；改完跑 `python -m harness.lint --lang <lang> <file>`，error 必须清零。

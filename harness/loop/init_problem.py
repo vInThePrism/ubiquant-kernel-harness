@@ -14,9 +14,9 @@ import sys
 import tomllib
 from pathlib import Path
 
-from harness.platform_exec.__main__ import fetch_to_repo
-from harness.platform_exec.executor import DEFAULT_PROFILE
-from harness.platform_exec.parsers import parse_problem_url
+from autosubmit.cli import fetch_to_repo
+from autosubmit.platform import DEFAULT_PROFILE
+from autosubmit.parsers import parse_problem_url
 
 REPO = Path(__file__).resolve().parents[2]
 

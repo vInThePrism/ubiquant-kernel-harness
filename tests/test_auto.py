@@ -1,8 +1,8 @@
 import json
 
-from harness import auto
+from autosubmit import orchestrator as auto
 from harness.loop.workspace import scratch_path
-from harness.platform_exec.executor import same_source
+from autosubmit.platform import same_source
 
 
 def test_parse_url_contest_and_problem():

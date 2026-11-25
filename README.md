@@ -15,6 +15,8 @@
 4. 全场共用 100 次提交（`--budget`），按未完成题平均分配；某题到 1.5 倍封顶（`t_std/1.5`）或卡住就把名额让给别的题；连续 3 次网页出错自动停，避免浪费。
 5. 进度在终端里滚动；`archive/auto_status.md` 是汇总表；刷新最好成绩弹 macOS 通知。
 
+**两层分离**：`autosubmit/`（提交、名额硬上限、调度）是冻结的稳定层；`harness/` 等实现层随便迭代，只要满足 `autosubmit/hooks.toml` 的三条命令契约（[CONTRACT.md](autosubmit/CONTRACT.md)，`tests/test_autosubmit_contract.py` 守护）。启动脚本不会自动 `git pull`。
+
 关掉窗口即停；再双击接着跑（已用名额、已有成绩都从 `archive/platform_results.jsonl` 恢复，不重测）。
 默认用 `codex` 跑搜索（没装就用 `claude`）。想改参数就在仓库根目录建 `.auto_args`，例如 `--agent codex,claude --budget 100 --parallel 3`。
 
@@ -35,11 +37,11 @@ Claude Code / Codex CLI 是现成的 agent（模型 + 循环 + 工具）。本�
 在你自己的电脑上（需要能弹出浏览器）：
 ```bash
 pip install playwright && python -m playwright install chromium
-python -m harness.platform_exec login            # 弹出浏览器，手动用队长 GitHub 登录一次
+python -m autosubmit login                        # 弹出浏览器，用 GitHub 登录一次（登录完自动继续）
 python -m harness.loop --problem gemm-relu --agent codex --rounds 10      # 或 --agent claude，或 claude,codex 轮流
 ```
 - 每轮：agent 改一个解文件并写 `round_report.md` → 驱动 lint → 平台 Submit → 保留/回滚 → 记 `archive/rounds.jsonl`、`wins_traps.md`。
-- 练习赛自动提交；正式赛 `platform_exec` 会逐次要求你确认（自动化是否允许尚待主办方答复）。
+- 练习赛自动提交；正式赛 `autosubmit` 会逐次要求你确认（自动化是否允许尚待主办方答复）。
 - 换模型只改 `harness/loop/agents.toml`；指令只有 `AGENTS.md` 一份。
 
 ### 接入新题（全自动，不提交）
@@ -47,7 +49,7 @@ python -m harness.loop --problem gemm-relu --agent codex --rounds 10      # 或 
 ```bash
 python -m harness.loop.init_problem https://competition.iquestlab.com/contests/<contest>/problems/<slug> --agent codex
 ```
-用已登录的浏览器抓题面和起始代码到 `problems/<slug>/spec/`（gitignore），生成 `problem.toml`，由 agent 写 `notes.md` 与正确优先的种子解并通过 lint。只刷新题面：`python -m harness.platform_exec fetch URL`。
+用已登录的浏览器抓题面和起始代码到 `problems/<slug>/spec/`（gitignore），生成 `problem.toml`，由 agent 写 `notes.md` 与正确优先的种子解并通过 lint。只刷新题面：`python -m autosubmit fetch URL`。
 
 ## A 轨：有 ncu 的 GPU 机（推荐）
 

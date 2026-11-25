@@ -13,7 +13,7 @@ def measurement_scope(cfg, mode, repo, environment):
     if mode != "platform":
         files.extend([cfg.dir / "local.py", *sorted((repo / "harness/local").glob("*.py"))])
     if mode != "local":
-        files.extend(sorted((repo / "harness/platform_exec").glob("*.py")))
+        files.extend(sorted((repo / "autosubmit").glob("*.py")))
     for spec in sorted((cfg.dir / "spec").rglob("*")):
         if spec.is_file():
             files.append(spec)

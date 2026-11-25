@@ -8,7 +8,7 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 finish() { echo; read -r -p "按回车关闭窗口" _; exit "${1:-0}"; }
 echo "== 九坤练习赛 一键自动搜索 =="
 
-GIT_TERMINAL_PROMPT=0 git pull --ff-only -q 2>/dev/null && echo "✓ 仓库已更新到最新" || echo "（跳过 git pull）"
+# 不自动 git pull：仓库实现层随你迭代，什么时候更新由你决定；提交机制在 autosubmit/，与实现层解耦。
 
 # 1) Python ≥ 3.11 的虚拟环境
 ok311() { "$1" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; }
@@ -45,5 +45,5 @@ EXTRA=$(cat .auto_args 2>/dev/null)
 
 # 4) 防睡眠，开跑
 caffeinate -dims -w $$ &
-python -m harness.auto "$URL" $EXTRA
+python -m autosubmit auto "$URL" $EXTRA
 finish $?

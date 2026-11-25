@@ -1,4 +1,4 @@
-"""一键全自动：python -m harness.auto <比赛或题目网址> [--budget 100]
+"""一键全自动：python -m autosubmit auto <比赛或题目网址> [--budget 100]（稳定层，见 CONTRACT.md）
 
 1. 打开浏览器确认已登录（没登录就等你在窗口里登录，登录完自动继续）；
 2. 从比赛页/题目页找出本场全部题目，抓题面与起始代码；
@@ -24,8 +24,8 @@ import time
 import tomllib
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[1]
-RESULTS = REPO / "archive" / "platform_results.jsonl"
+from . import budget as quota, hooks
+from .platform import REPO_ROOT as REPO, DEFAULT_LOG as RESULTS
 STATUS = REPO / "archive" / "auto_status.md"
 LOGS = REPO / "logs"
 PRINT_LOCK = threading.Lock()
@@ -62,21 +62,11 @@ def pick_agents(choice: str) -> str:
 # ---------- 名额与成绩（都从平台日志算，重启不丢） ----------
 
 def platform_rows(contest: str) -> list[dict]:
-    if not RESULTS.exists():
-        return []
-    rows = []
-    for line in RESULTS.read_text(encoding="utf-8").splitlines():
-        try:
-            r = json.loads(line)
-        except ValueError:
-            continue
-        if r.get("contest") == contest and r.get("cmd") == "submit":
-            rows.append(r)
-    return rows
+    return quota.submit_rows(contest, RESULTS)
 
 
 def used(contest: str, slug: str | None = None) -> int:
-    return sum(1 for r in platform_rows(contest) if slug is None or r.get("problem") == slug)
+    return quota.used(contest, slug, RESULTS)
 
 
 def best(contest: str, slug: str) -> dict:
@@ -101,8 +91,8 @@ def target_us(slug: str) -> float | None:
 # ---------- 阶段 1：登录、找题、抓题面 ----------
 
 def discover_and_fetch(contest: str, hint: str | None, lang: str, only: list[str] | None) -> list[str]:
-    from harness.platform_exec.__main__ import fetch_to_repo
-    from harness.platform_exec.executor import PlatformExecutor
+    from .cli import fetch_to_repo
+    from .platform import PlatformExecutor
     say("打开浏览器检查登录状态……")
     with PlatformExecutor(headless=False) as ex:
         user = ex.wait_login(contest, say=say)
@@ -142,9 +132,12 @@ def seed_all(contest: str, slugs: list[str], agents: list[str], lang: str) -> li
         url = f"https://competition.iquestlab.com/contests/{contest}/problems/{slug}"
         for agent in agents + [a for a in ("codex", "claude") if a not in agents and shutil.which(a)]:
             log = LOGS / f"auto-seed-{slug}-{agent}.log"
+            cmd = hooks.command("seed", url=url, contest=contest, slug=slug, agent=agent, lang=lang)
             with log.open("w") as f:
-                rc = subprocess.run([sys.executable, "-m", "harness.loop.init_problem", url, "--agent", agent,
-                                     "--lang", lang, "--skip-fetch"], cwd=REPO, stdout=f, stderr=subprocess.STDOUT).returncode
+                rc = subprocess.run(cmd, cwd=REPO, stdout=f, stderr=subprocess.STDOUT).returncode
+            sol = problem_cfg(slug).get("solution")
+            if rc == 0 and not (sol and (REPO / sol).exists()):
+                rc = 1  # 契约：seed 成功必须留下 problem.toml 指向的解文件
             if rc == 0:
                 say(f"✓ {slug} 种子解就绪（{agent}）")
                 return
@@ -173,6 +166,9 @@ class Runner:
         self.crashes: dict[str, int] = {s: 0 for s in slugs}
         self.best_seen = {s: best(contest, s).get("total_us") for s in slugs}
         self.start_rows = len(platform_rows(contest))
+        self.limits = {"contest": contest, "total": budget,
+                       "per_problem": {s: used(contest, s) for s in slugs}, "session_start": self.start_rows}
+        quota.write_limits(self.limits)
 
     def outstanding(self) -> int:
         return sum(max(0, allow - (used(self.contest, s) - start)) for s, (_, allow, start) in self.procs.items())
@@ -185,18 +181,18 @@ class Runner:
         return bool(t and b and b <= t)
 
     def launch(self, slug: str, allowance: int) -> None:
-        cmd = [sys.executable, "-m", "harness.loop", "--problem", slug, "--agent", ",".join(self.agents),
-               "--rounds", str(self.rounds), "--max-submissions", str(allowance)]
-        if self.lang:
-            cmd += ["--lang", self.lang]
         t = target_us(slug)
-        if t:
-            cmd += ["--target-us", f"{t:.3f}"]
+        start = used(self.contest, slug)
+        self.limits["per_problem"][slug] = start + allowance  # 稳定层硬上限：实现层多交也会被拒
+        quota.write_limits(self.limits)
+        cmd = hooks.command("search", contest=self.contest, slug=slug, agents=",".join(self.agents),
+                            agent=self.agents[0], lang=self.lang, rounds=self.rounds, allowance=allowance,
+                            target_us=f"{t:.3f}" if t else None)
         log = (LOGS / f"auto-{slug}.log").open("a")
         env = dict(os.environ, IQUEST_HEADLESS=os.environ.get("IQUEST_HEADLESS", "1"), PYTHONUNBUFFERED="1")
         proc = subprocess.Popen(cmd, cwd=REPO, stdout=subprocess.PIPE, stderr=log, text=True, env=env,
                                 start_new_session=True)
-        self.procs[slug] = (proc, allowance, used(self.contest, slug))
+        self.procs[slug] = (proc, allowance, start)
         threading.Thread(target=self.pump, args=(slug, proc, log), daemon=True).start()
         say(f"▶ {slug}：开始搜索，本轮分到 {allowance} 次提交")
 
@@ -293,7 +289,7 @@ class Runner:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m harness.auto")
+    ap = argparse.ArgumentParser(prog="python -m autosubmit auto")
     ap.add_argument("url", help="比赛网址或其中任意一道题的网址")
     ap.add_argument("--budget", type=int, default=100, help="整场共用的提交次数上限（含已用的）")
     ap.add_argument("--agent", default="auto", help="codex / claude / codex,claude（轮流）；auto=装了哪个用哪个，优先 codex")

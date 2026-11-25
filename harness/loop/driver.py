@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from harness.platform_exec.executor import eval_lock
+from autosubmit.platform import eval_lock
 from harness.schedule import lower, ScheduleError
 from .feedback import collect_feedback, compact
 from .evaluation import decide, run_evaluation
@@ -194,7 +194,8 @@ def _json_tail(stdout: str) -> dict | None:
 
 
 def platform_eval(cfg: ProblemCfg, file: Path, mode: str = "submit") -> dict:
-    cmd = [sys.executable, "-m", "harness.platform_exec", mode, "--contest", cfg.contest, "--problem", cfg.slug,
+    # 提交只经稳定层：名额上限、记账、出错熔断都在 autosubmit 里强制执行。
+    cmd = [sys.executable, "-m", "autosubmit", mode, "--contest", cfg.contest, "--problem", cfg.slug,
            "--lang", cfg.lang, "--file", str(file)]
     p = subprocess.run(cmd, cwd=REPO, stdout=subprocess.PIPE, text=True)
     result = _json_tail(p.stdout) or {"status": "DriverError", "reason": f"platform CLI exit {p.returncode}"}

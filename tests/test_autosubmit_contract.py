@@ -1,0 +1,80 @@
+"""稳定提交层与实现层之间的契约（autosubmit/CONTRACT.md）。实现层怎么改，这些都必须保持通过。"""
+import ast
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from autosubmit import budget, hooks
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_stable_layer_never_imports_implementation():
+    for f in (ROOT / "autosubmit").glob("*.py"):
+        for node in ast.walk(ast.parse(f.read_text())):
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else \
+                    [node.module or ""] if isinstance(node, ast.ImportFrom) else []
+            assert not any(n == "harness" or n.startswith("harness.") for n in names), f
+
+
+def test_hooks_render_and_drop_empty_optional():
+    cmd = hooks.command("search", contest="c", slug="s", agents="codex", agent="codex", lang="cuda",
+                        rounds=5, allowance=7, target_us=None)
+    assert cmd[:3] == [sys.executable, "-m", "harness.loop"] and "7" in cmd
+    assert not any(a.startswith("--target-us") for a in cmd)
+    cmd = hooks.command("search", contest="c", slug="s", agents="codex", agent="codex", lang="cuda",
+                        rounds=5, allowance=7, target_us="12.5")
+    assert "--target-us=12.5" in cmd
+
+
+def _help(module):
+    return subprocess.run([sys.executable, "-m", module, "--help"], cwd=ROOT, capture_output=True, text=True).stdout
+
+
+def test_implementation_still_accepts_hook_arguments():
+    loop = _help("harness.loop")
+    for flag in ("--problem", "--agent", "--lang", "--rounds", "--max-submissions", "--target-us"):
+        assert flag in loop, flag
+    seed = _help("harness.loop.init_problem")
+    for flag in ("--agent", "--lang", "--skip-fetch"):
+        assert flag in seed, flag
+
+
+def test_lint_hook_exit_codes(tmp_path):
+    bad = tmp_path / "bad.cu"
+    bad.write_text('#include <thrust/sort.h>\nextern "C" void solution(float* a) { std::sort(a, a); }\n')
+    assert subprocess.run(hooks.command("lint", lang="cuda", file=str(bad)), cwd=ROOT, capture_output=True).returncode != 0
+
+
+def test_budget_refusals(tmp_path):
+    log, lim = tmp_path / "r.jsonl", tmp_path / "lim.json"
+    rows = [{"cmd": "submit", "contest": "c", "problem": "a", "status": "ACCEPTED"}] * 2
+    log.write_text("\n".join(json.dumps(r) for r in rows))
+    assert budget.refusal("c", "a", log, lim) is None  # 没有上限文件：不设限
+    budget.write_limits({"contest": "c", "total": 10, "per_problem": {"a": 2, "b": 5}}, lim)
+    assert "a" in budget.refusal("c", "a", log, lim) and budget.refusal("c", "b", log, lim) is None
+    budget.write_limits({"contest": "c", "total": 2, "per_problem": {}}, lim)
+    assert budget.refusal("c", "b", log, lim)
+    log.write_text("\n".join(json.dumps({"cmd": "submit", "contest": "c", "problem": "b", "status": "HARNESS_ERROR"})
+                             for _ in range(3)))
+    budget.write_limits({"contest": "c", "total": 99, "per_problem": {}, "session_start": 0}, lim)
+    assert "出错" in budget.refusal("c", "b", log, lim)
+    assert budget.refusal("other", "b", log, lim) is None
+
+
+def test_submit_cli_refuses_over_budget_without_browser(tmp_path):
+    log, lim, hk = tmp_path / "r.jsonl", tmp_path / "lim.json", tmp_path / "hooks.toml"
+    log.write_text(json.dumps({"cmd": "submit", "contest": "practice-x", "problem": "a", "status": "ACCEPTED"}))
+    budget.write_limits({"contest": "practice-x", "total": 1, "per_problem": {}}, lim)
+    hk.write_text("")  # 不跑 lint
+    src = tmp_path / "s.cu"
+    src.write_text('extern "C" void solution() {}\n')
+    env = dict(os.environ, AUTOSUBMIT_LIMITS=str(lim), AUTOSUBMIT_HOOKS=str(hk),
+               IQUEST_LOCK_FILE=str(tmp_path / "lock"))
+    p = subprocess.run([sys.executable, "-m", "autosubmit", "submit", "--contest", "practice-x", "--problem", "a",
+                        "--lang", "cuda", "--file", str(src), "--log", str(log)],
+                       cwd=ROOT, capture_output=True, text=True, env=env)
+    assert p.returncode == 1 and json.loads(p.stdout.splitlines()[-1])["status"] == "BUDGET_EXHAUSTED"
+    assert len(log.read_text().splitlines()) == 1  # 被拒不记账

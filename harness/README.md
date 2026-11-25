@@ -27,7 +27,7 @@
 
 | 目录 | 作用 | 用法 |
 |---|---|---|
-| `platform_exec/` | Playwright 驱动官方平台 Run/Submit，解析结果，写 `archive/platform_results.jsonl` | `python -m harness.platform_exec run|submit|read|login` |
+| `platform_exec/` | 兼容别名；平台调用已移到稳定层 `autosubmit/`（见其 CONTRACT.md） | `python -m autosubmit run|submit|read|login` |
 | `runlab/` | Run 实验室模板（CUDA / Triton）与 `LAB` 输出解析 | 见 `runlab/README.md` |
 | `sol/` | 解析 SOL：每用例 bound、%SOL、分数上限 | `python -m harness.sol --problem gemm-relu ...` |
 

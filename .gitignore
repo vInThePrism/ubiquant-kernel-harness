@@ -41,3 +41,4 @@ problems/*/solution/*.best
 .auto_args
 archive/auto_status.md
 archive/candidates/
+archive/autosubmit_limits.json

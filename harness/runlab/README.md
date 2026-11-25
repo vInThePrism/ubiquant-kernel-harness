@@ -8,7 +8,7 @@
 | `triton_lab.py` | 只打印各变体编译属性（寄存器、溢出、共享内存），不计时、不分配内存（Python 系解禁止 PyTorch 操作）。本项目主用 CUDA C++ / CuTe DSL |
 | `parse.py` | `parse_lab_stdout(text)` → 记录列表；`lab_table()` → {变体: {尺寸: 中位数 us}} |
 
-用法：改变体 → `python -m harness.platform_exec run ... --file harness/runlab/cuda_lab.cu` → 把返回 JSON 里的 `stdout` 交给 `parse_lab_stdout`。
+用法：改变体 → `python -m autosubmit run ... --file harness/runlab/cuda_lab.cu` → 把返回 JSON 里的 `stdout` 交给 `parse_lab_stdout`。
 
 注意：
 - **只用于 Run，不得用于 Submit**（Submit 前把 `RUNLAB_ENABLE` 设为 0/False 或用干净的正式文件）。
