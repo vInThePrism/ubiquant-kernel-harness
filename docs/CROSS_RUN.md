@@ -19,42 +19,46 @@
 - 每轮编码 prompt 都带上「参考代际」段：当前参考、历代已验证的决策及其适用条件、下一代目标，并明确说明**架构决策可以推翻**：测量表明瓶颈来自结构本身时，可以改 tile、角色、stage。
 - 新的一次运行（例如从练习赛换到正式赛）在 baseline 时，如果这个测量口径下还没有参考，会把起点建为第 0 代。
 
-## 2. 经验图（KOPE 的 Experience Graph Memory）——`harness/experience`
+## 2. 经验图（KOPE，arXiv 2608.25570）——`harness/experience`
 
-**基础概念。** 优化过程是一棵树：同一个父代可以分出多次尝试，某个决策好不好，往往要看它的后代才知道。只看最近几轮的线性日志会丢掉三类信息：分支（试过但没保留的方向）、条件（对部分 shape 有效）、跨运行的历史。KOPE 把每次尝试记成「决策 → 结果」节点，保留顺序和分支，再在固定 token 预算下检索。
+按论文原文实现（方法见原文第 2–4 页）。偏离论文的地方都在下面标出。
 
-**本仓库的实现：**
-- **节点**：`archive/rounds.jsonl` 里每一轮测过的候选，覆盖**所有题目、比赛、模式和运行**。以前 `load_state` 按比赛过滤，正式赛会看不到练习赛的历史；现在经验图跨这些边界。每个节点带：改动类别、假设、决策、状态、分 shape 时间、源码路径、失败目录、schedule 机制标签。
-- **边**：父代 → 子代。父代只在**同一测量口径**下才计算 Δ%（总时间和每个 shape），避免把不同 GPU 或不同计时协议的数字混在一起。
-- **跨运行**：新运行的 baseline 和上一运行保留的版本是同一份源码（sha 相同），会被视为同一个设计点，所以血缘和分支能接到上一次运行。
-- **检索**：
-  1. 精确过滤：语言相同，且同一题目或 schedule 机制标签有交集；
-  2. 排序：同题优先，其次是保留下来的大幅提速、失败、条件性结果和明显退步，再加时间新近度；
-  3. 按段打包进 token 预算（默认 1800，`--experience-budget`），用不完的预算顺延到下一段：
+**基础概念。** 优化过程是一棵树：同一个父代可以分出多次尝试，某个决策好不好，往往要看它的后代才知道。KOPE 每轮迭代写成 `z = R(s, M)`（检索）、`C = I(s, z; B)`（在预算 B 下组装 prompt）、`a = π(C)`（agent 给出候选）、`y = E(a)`（编译、验证、计时）、`M' = U(M, s, a, y)`（写入记忆）。模型参数不变，变的是外部记忆和每轮提供的上下文。任务结束后记忆保留，下一个任务从这份记忆继续。
 
-| 段 | 预算 | 内容 |
-|---|---|---|
-| 血缘 | 25% | 当前父代往上每一步的实测效果 |
-| 未保留的分支 | 25% | 从当前父代及其祖先出发试过、没被保留的方向（含失败） |
-| 条件经验 | 20% | 部分 shape 变快 ≥3%、部分变慢 ≥3% 的改动 |
-| 失败 | 15% | 保留下来的失败 kernel |
-| 跨题迁移 | 15% | 其他题里机制相同的保留解或条件经验 |
+**双写（Dual representations）。** 每次尝试（包括编译失败、lint/规则拦截、算错和变慢）都写两份：
+- `archive/experience/cases/<题>/<ts>.json`：结构化 Case，是事实来源。字段对应论文：算子与输入场景（`operator`、`scene`）、优化思路（`thought`、`thought_id`、`layer`）、前后代码（`code_before`、`code_after`，存路径）、编译或运行反馈（`feedback`）、正确性（`correct`）、绝对加速比 `speedup`（本 session 的 baseline 时间 ÷ 本次时间，算错记 0）、置信度 `confidence`、`session`、`step`、`prev_case_id`。
+- `archive/experience/journal/<题>.md`：只追加的叙述，包括策略、代码改动、验证状态、测量值，以及 agent 的解释（标为说法）。
+- 已有的旧 `rounds.jsonl` 可以用 `python -m harness.experience backfill` 一次性转成 Case。驱动首次写 Case 时也会自动补齐。
 
-- 每条都附**源码路径**，驱动会把这些文件放进 agent 的工作区。agent 读的是代码和分 shape 数字，不是摘要。
-- 命令：`python -m harness.experience retrieve --problem SLUG [--budget N]`、`python -m harness.experience stats`。
+**图。** 边 (u, v) 表示尝试 v 从 u 的优化状态出发。每个 Case 只有一个 `prev_case_id`，所以整体是一片森林；边只记录血缘，不代表因果。同一份源码在新一次运行中被重新测成 baseline 时，前驱指向上一运行里产生它的 Case，`r` 记为 1（不同测量口径之间不比时间）。这样练习赛的历史能接到正式赛。
 
-一个例子（`tests/test_cross_run.py`）：练习赛里「KV 切 16 段」让长上下文 -20%、短上下文 +10%，在它基础上试的 32 段反而变慢，提前释放 page 则算错。到了正式赛，agent 看到的是：
+**effect 标签**（论文阈值）：`r_v = a_v / a_prev(v)`（根节点或前驱非正时 r=1）；r ≥ 1.05 为 effective，1 ≤ r < 1.05 为 partial，0.85 ≤ r < 1 为 ineffective，r < 0.85 为 negative。正确性是单独字段，算错的 Case 的 outcome 记为 `incorrect`，编译、lint 或规则未通过记为 `invalid`。
 
-```
-### 当前父代的血缘
-- [keep -14.0%] attn/2 tiling: split KV into 16 segments for long contexts
-    分 shape: ctx=32k:-20% ctx=1k:+10%
-### 从当前父代及其祖先出发已经试过、未被保留的分支
-- [失败 Wrong Answer] attn/4 pipeline: free pages before the warp finishes
-    源码: archive/failures/attn/4
-- [discard +4.7%] attn/3 tiling: split KV 32 ways
-    分 shape: ctx=32k:+3% ctx=1k:+9%
-```
+**排序**（论文公式）：`d(v) = 0.5·r_v + 0.5·0.7·Σ_{u∈succ(v)} d(u)`，叶子节点 `d(v) = r_v`。每个 outcome 桶内按 `d(v)·c_v` 排序。如果一个决策本身只小幅提速，但它的后代都很好，它也会被排上来。这是检索启发式，不是因果贡献估计。
+
+**相关性池**：精确过滤按算子、优化层级、thought id、outcome label。分三级：
+- 3 级：从当前 incumbent 或其血缘出发的分支；
+- 2 级：同算子，且 thought id 或层级与血缘相同，或者决策时 profiler 诊断类别与当前 incumbent 相同（对应论文「查询随最新诊断变化」）；
+- 1 级：同算子的其他 Case。
+
+`thought_id` 是改动类别加上假设的前几个实词，数字归一成 n，所以「split KV 16」和「split KV 32」算同一个思路。层级按 AGENTS.md 的优先级划分：algorithm / data-movement / tensor-core / schedule / launch。
+
+**组装（Active Context Management and Injection）**：
+- `B_k = max(0, W − S − G − R)`。默认 W=200k（`--context-window`），S = 16k + AGENTS.md 的 token 数，G=32k，R=24k。
+- hot 负载 H 是本轮 prompt 加参考代际段。H > B_k 时本轮不注入经验，并在 prompt 里写明原因。
+- warm 最多 Q_w（默认 3000，`--warm-cap`）：先放当前 incumbent 的血缘，再在 effective / negative / incorrect / partial / ineffective / invalid 各桶间轮流取，每桶内按（相关级别、是否覆盖当前目标 shape、d·c）排序。
+- cold 在剩余容量里最多 Q_c（默认 1200，`--cold-cap`）：其他算子中 schedule 机制或诊断类别相同的 effective / negative / incorrect Case。
+- 每轮重建，查询随当前 incumbent 和它最新的诊断变化。
+
+**与论文的差异（如实说明）：**
+- 跨任务迁移：论文用语义检索（ReMe 的 Journal 和程序性摘要），本仓库没有 embedding 索引，改用 schedule 机制标签和诊断类别做词法匹配，注入文本里也这样标明。没有实现 ReMe 的程序性摘要（procedural digests）。
+- 扩展：Case 额外保存分 shape 的 r（`case_speedups`）。本比赛一个决策常常对长上下文有效、对短上下文有害，只看总时间的 r 会丢掉这个条件。
+- 置信度 c_v 的取值是本仓库的启发式（论文没有给出定义）：keep 为 1.0（已按噪声余量确认），编译或正确性结论为 0.9，单次测量为 0.7，筛选淘汰为 0.6，配对复测不一致为 0.4。
+- Q_w、Q_c 是固定配置（论文同样固定，并说明在线学习这两个上限不在其实现范围内）。
+
+**论文的证据边界**（引用时注意）：在 Ascend 910C、53 个算子、GLM-5.2 下，主动上下文管理让通过率从 60.0% 升到 84.6%，token 消耗从 15.9B 降到 1.113B；Experience Graph Memory 让通过率从 55.2% 升到 84.6%，412 个配对用例上几何平均加速 1.434×。每种配置只有一次存档运行，没有估计运行间方差；它们也是 NPU 上的结果，不能直接推到 H20。
+
+命令：`python -m harness.experience retrieve --problem SLUG`、`stats`、`backfill`。
 
 ## 3. 平台探针（ForgeKernel 的「GPU probe 认证的硬件机制」）——`harness/probe`
 

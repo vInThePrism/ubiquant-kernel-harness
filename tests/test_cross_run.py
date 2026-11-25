@@ -9,8 +9,8 @@ import subprocess
 import pytest
 
 from harness import probe, promote
-from harness.experience import build, retrieve
-from harness.experience.graph import tokens
+from harness.experience import Budget, Graph, build, cases_from_rounds, record_round, retrieve
+from harness.experience.cases import effect_label, thought_id
 from harness.loop import driver
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,7 +41,8 @@ def history(tmp_path):
     s1 = candidate(tmp_path, "attn", "2", SOL.read_text() + "// split KV 16 ways\n")
     s2 = candidate(tmp_path, "attn", "3", SOL.read_text() + "// split KV 32 ways\n")
     s3 = candidate(tmp_path, "attn", "4", SOL.read_text() + "// early page free\n")
-    s4 = candidate(tmp_path, "attn", "5", SOL.read_text() + "// merge partials in smem\n")
+    assert candidate(tmp_path, "attn", "5", SOL.read_text() + "// split KV 16 ways\n") == s1   # next run's baseline
+    s4 = candidate(tmp_path, "attn", "6", SOL.read_text() + "// merge partials in smem\n")
     common = dict(slug="attn", lang="cuda", mode="local", status="Accepted")
     write_rounds(tmp_path, [
         dict(common, ts="1", contest="practice", scope="A", candidate_sha=s0, change_class="baseline", decision="keep",
@@ -62,37 +63,93 @@ def history(tmp_path):
     return tmp_path, dict(s0=s0, s1=s1, s2=s2, s3=s3, s4=s4)
 
 
-def test_graph_links_runs_and_keeps_conditional_outcomes(history):
+def graph_of(repo):
+    rows = [json.loads(l) for l in (repo / "archive/rounds.jsonl").read_text().splitlines()]
+    return Graph(cases_from_rounds(repo, rows))
+
+
+def test_cases_follow_kope_schema_and_effect_labels(history):
     repo, s = history
-    g = build(repo)
+    g = graph_of(repo)
     split = g.nodes["attn/2"]
-    assert split.parent == "attn/1" and round(split.delta_total, 1) == -14.0
-    assert split.conditional and round(split.delta_cases["ctx=32k"]) == -20 and round(split.delta_cases["ctx=1k"]) == 10
-    assert sorted(g.children["attn/2"]) == ["attn/3", "attn/4"]          # alternative branches from one design
-    assert g.nodes["attn/6"].parent == "attn/5"                         # formal run continues the practice lineage
-    assert g.nodes["attn/3"].delta_total == pytest.approx(100 * (90 - 86) / 86)
+    assert split.prev_case_id == "attn/1" and split.layer == "schedule" and split.correct is True
+    assert split.speedup == pytest.approx(100 / 86, abs=1e-4) and split.step_ratio == pytest.approx(100 / 86, abs=1e-4)
+    assert split.effect == "effective" and split.outcome == "effective"          # r >= 1.05
+    assert split.case_speedups == {"ctx=32k": 1.25, "ctx=1k": pytest.approx(0.9091, abs=1e-4)}
+    assert g.nodes["attn/3"].effect == "ineffective"                              # 86/90 = 0.956
+    wrong = g.nodes["attn/4"]
+    assert wrong.correct is False and wrong.effect is None and wrong.outcome == "incorrect" and wrong.speedup == 0.0
+    assert g.nodes["attn/2"].thought_id == "tiling/split-kv-n-segments" == thought_id("tiling", "split KV into 32 segments")
+    assert g.nodes["attn/5"].prev_case_id == "attn/2" and g.nodes["attn/5"].step_ratio == 1.0   # new run, same design
+    assert g.nodes["attn/6"].prev_case_id == "attn/5" and g.nodes["attn/6"].effect == "effective"
 
 
-def test_retrieval_crosses_contests_and_respects_budget(history):
+@pytest.mark.parametrize("r,label", [(1.05, "effective"), (1.0, "partial"), (0.9999, "ineffective"),
+                                     (0.85, "ineffective"), (0.8499, "negative")])
+def test_effect_thresholds(r, label):
+    assert effect_label(r) == label
+
+
+def test_downstream_outcome_score_matches_paper(history):
     repo, s = history
-    g = build(repo)
-    text = retrieve(g, slug="attn", lang="cuda", parent_sha=s["s1"], tags=set(), budget=600)
-    assert "split KV 32 ways" in text and "free pages before" in text      # siblings of the current parent
-    assert "ctx=32k:-20%" in text and "ctx=1k:+10%" in text                # conditional evidence kept per shape
-    assert "源码: archive/candidates/attn/3.cu" in text and "源码: archive/failures/attn/4" in text
-    body = text.split("\n", 2)[2]
-    assert tokens(body) <= 600
-    tiny = retrieve(g, slug="attn", lang="cuda", parent_sha=s["s1"], tags=set(), budget=60)
-    assert tokens(tiny.split("\n", 2)[-1]) <= 60 or tiny == ""
+    g = graph_of(repo)
+    assert g.d("attn/3") == pytest.approx(86 / 90, abs=1e-3)                   # terminal: its own step ratio
+    assert g.d("attn/4") == 0.0                                        # incorrect: a_v = 0
+    d6 = g.d("attn/6")
+    d5 = 0.5 * 1.0 + 0.5 * 0.7 * d6
+    assert g.d("attn/5") == pytest.approx(d5, abs=1e-3)
+    assert g.d("attn/2") == pytest.approx(0.5 * (100 / 86) + 0.5 * 0.7 * (g.d("attn/3") + 0 + d5), abs=1e-3)
 
 
-def test_cross_problem_transfer_needs_shared_mechanism(history):
+def test_assembly_respects_bk_hot_and_caps(history):
     repo, s = history
-    g = build(repo)
-    assert retrieve(g, slug="other", lang="cuda", parent_sha=None, tags={"tma"}, budget=800) == ""
-    for n in g.nodes.values():
-        n.tags = {"tma", "pipeline"}
-    assert "其他题目中机制相同的经验" in retrieve(g, slug="other", lang="cuda", parent_sha=None, tags={"tma"}, budget=800)
+    g = graph_of(repo)
+    tight = Budget(window=10_000, system=2_000, generation=2_000, recency=1_000, warm_cap=300, cold_cap=100)
+    rep = retrieve(g, operator="attn", lang="cuda", incumbent_sha=s["s4"], tags=set(), hot_tokens=4_000, budget=tight)
+    assert rep["B_k"] == 5_000 and rep["feasible"] and rep["warm_tokens"] <= 300
+    assert retrieve(g, operator="attn", lang="cuda", incumbent_sha=s["s4"], tags=set(), hot_tokens=5_001,
+                    budget=tight) == dict(B_k=5_000, H=5_001, feasible=False, warm_tokens=0, cold_tokens=0, text="", cited=[])
+    squeezed = retrieve(g, operator="attn", lang="cuda", incumbent_sha=s["s4"], tags=set(), hot_tokens=4_900,
+                        budget=tight)                                  # B_k - H = 100 < Q_w
+    assert squeezed["warm_tokens"] <= 100
+
+
+def test_warm_context_crosses_runs_and_keeps_failure_modes(history):
+    repo, s = history
+    g = graph_of(repo)
+    rep = retrieve(g, operator="attn", lang="cuda", incumbent_sha=s["s4"], tags=set(), hot_tokens=1_000, budget=Budget())
+    text = rep["text"]
+    assert "当前 incumbent 的血缘" in text and text.index("attn/2 ") < text.index("attn/6 ")   # practice -> formal
+    assert "ctx=32k=1.25 " in text or "ctx=32k=1.25\n" in text or "ctx=32k=1.25" in text
+    assert "### 算错的尝试（失败证据）" in text and "max diff 0.4" in text and "archive/failures/attn/4" in text
+    assert "### 无效的决策" in text and "split KV 32 ways" in text
+    assert "archive/candidates/attn/3.cu" in rep["cited"] and "archive/failures/attn/4" in rep["cited"]
+
+
+def test_cold_transfer_needs_shared_mechanism_or_diagnosis(history):
+    repo, s = history
+    g = graph_of(repo)
+    assert retrieve(g, operator="other", lang="cuda", incumbent_sha=None, tags={"tma"}, hot_tokens=0,
+                    budget=Budget())["text"] == ""
+    for c in g.nodes.values():
+        c.tags = ["tma"]
+    assert "其他算子中机制或瓶颈相同的经验" in retrieve(g, operator="other", lang="cuda", incumbent_sha=None,
+                                                    tags={"tma"}, hot_tokens=0, budget=Budget())["text"]
+
+
+def test_record_round_writes_case_and_journal_and_backfills(history):
+    repo, s = history
+    rows = [json.loads(l) for l in (repo / "archive/rounds.jsonl").read_text().splitlines()]
+    new = dict(rows[-1], ts="7", candidate_sha=s["s4"], parent_sha=s["s4"], decision="discard", total_us=81.0,
+               hypothesis="persistent CTAs", change_class="launch")
+    with (repo / "archive/rounds.jsonl").open("a") as f:
+        f.write(json.dumps(new) + "\n")
+    c = record_round(repo, new, repo / "archive/rounds.jsonl")
+    assert c.prev_case_id == "attn/6" and c.layer == "launch" and c.effect == "ineffective"
+    assert len(list((repo / "archive/experience/cases/attn").glob("*.json"))) == 7      # 6 backfilled + 1
+    journal = (repo / "archive/experience/journal/attn.md").read_text()
+    assert "## attn/7  [ineffective]" in journal and "- strategy (launch / launch/persistent-ctas)" in journal
+    assert build(repo).nodes["attn/7"].prev_case_id == "attn/6"                              # read back from files
 
 
 # ----------------------------------------------------------------------------- promotion
@@ -139,13 +196,16 @@ def test_driver_promotes_kept_candidate(tmp_path, monkeypatch):
 
 def test_cross_run_context_cites_concrete_sources(history, monkeypatch):
     repo, s = history
+    (repo / "AGENTS.md").write_text("agent rules")
     monkeypatch.setattr(driver, "REPO", repo)
     monkeypatch.setattr(driver, "ROUNDS_LOG", repo / "archive/rounds.jsonl")
-    parent = repo / "archive/candidates/attn/2.cu"
+    parent = repo / "archive/candidates/attn/5.cu"
     cfg = driver.ProblemCfg("attn", "formal", "cuda", "problems/attn/solution/solution.cu", 100)
     files = []
-    text = driver.cross_run_context(cfg, parent, set(), files)
-    assert "经验图检索" in text and Path("archive/candidates/attn/3.cu") in files
+    text = driver.cross_run_context(cfg, parent, set(), files, hot="round prompt")
+    assert "经验图检索（KOPE" in text and Path("archive/candidates/attn/3.cu") in files
+    cfg.context_window = 10
+    assert "经验检索未注入" in driver.cross_run_context(cfg, parent, set(), [], hot="x" * 100)
 
 
 # ---------------------------------------------------------------------------------- probe

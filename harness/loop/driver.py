@@ -46,7 +46,9 @@ class ProblemCfg:
     sanitizers: tuple[str, ...] = ()
     profile_memory: bool = False
     evolve_agent: str | None = None   # draft a verifier rule from each novel failure (harness.evolve)
-    experience_budget: int = 1800     # tokens of experience-graph retrieval added to each coding prompt
+    context_window: int = 200_000     # W in KOPE's B_k = max(0, W - S - G - R)
+    warm_cap: int = 3_000             # Q_w: graph-ranked same-operator experience (tokens)
+    cold_cap: int = 1_200             # Q_c: cross-operator transfer (tokens)
 
     @property
     def dir(self) -> Path:
@@ -166,7 +168,7 @@ def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCf
     except (OSError, ValueError):
         sch = None
     tags = mechanisms(sch) if sch else set()
-    prompt += cross_run_context(cfg, seed or REPO / cfg.solution, tags, inputs_out := [])
+    prompt += cross_run_context(cfg, seed or REPO / cfg.solution, tags, inputs_out := [], hot=prompt)
     inputs.extend(inputs_out)
     fails = related(REPO, cfg.slug, tags)
     if fails:
@@ -197,7 +199,8 @@ def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCf
                    destinations=({cfg.solution: candidate, **(destinations or {})} if candidate else {}))
 
 
-def cross_run_context(cfg: ProblemCfg, parent: Path, tags: set, files: list) -> str:
+def cross_run_context(cfg: ProblemCfg, parent: Path, tags: set, files: list, hot: str = "",
+                      target_case: str | None = None) -> str:
     """Reference generation (ForgeKernel-style) + experience-graph retrieval (KOPE-style), with the
     concrete sources they cite added to the agent's workspace."""
     import re
@@ -209,22 +212,36 @@ def cross_run_context(cfg: ProblemCfg, parent: Path, tags: set, files: list) -> 
         text += "\n\n" + ref
         gens = promote.chain(REPO, cfg.slug)
         files.append(Path(gens[-1]["kernel"]))
-    if cfg.experience_budget > 0:
+    if cfg.warm_cap > 0 or cfg.cold_cap > 0:
+        from harness.experience import Budget, tokens
+        budget = Budget(window=cfg.context_window, warm_cap=cfg.warm_cap, cold_cap=cfg.cold_cap,
+                        system=Budget.system + sum(tokens(p.read_text()) for p in [REPO / "AGENTS.md"] if p.is_file()))
         try:
-            exp = retrieve(build_graph(REPO, ROUNDS_LOG), slug=cfg.slug, lang=cfg.lang,
-                           parent_sha=hashlib.sha256(parent.read_bytes()).hexdigest(), tags=tags,
-                           budget=cfg.experience_budget)
+            rep = retrieve(build_graph(REPO, ROUNDS_LOG), operator=cfg.slug, lang=cfg.lang,
+                           incumbent_sha=hashlib.sha256(parent.read_bytes()).hexdigest(), tags=tags,
+                           hot_tokens=tokens(hot + text), budget=budget, target_case=target_case)
         except (OSError, ValueError) as exc:
-            exp = f"(experience retrieval unavailable: {exc})"
-        if exp:
-            text += "\n\n" + exp
-            for rel in re.findall(r"源码: (\S+)", exp):
-                p = REPO / rel
-                files.extend(q.relative_to(REPO) for q in (p.iterdir() if p.is_dir() else [p]) if q.is_file())
+            rep = {"text": f"(experience retrieval unavailable: {exc})", "cited": []}
+        if rep.get("feasible") is False:
+            text += f"\n\n(经验检索未注入：hot 负载 {rep['H']} tokens 超过知识预算 B_k={rep['B_k']})"
+        elif rep.get("text"):
+            text += "\n\n" + rep["text"]
+        for rel in rep.get("cited", []):
+            p = REPO / rel
+            files.extend(q.relative_to(REPO) for q in (p.iterdir() if p.is_dir() else [p]) if q.is_file())
     facts = REPO / "docs/knowledge/facts.json"
     if facts.is_file():
         files.append(facts.relative_to(REPO))
     return text
+
+
+def record_case(cfg: ProblemCfg, row: dict) -> None:
+    """KOPE memory update U(M, s, a, y): one Case + Journal entry per attempt, failures included."""
+    from harness.experience import record_round
+    try:
+        record_round(REPO, dict(row, slug=cfg.slug, lang=cfg.lang), ROUNDS_LOG)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"[experience] case not recorded: {exc}", file=sys.stderr)
 
 
 def rule_findings(cfg: ProblemCfg, candidate: Path, schedule) -> list[dict]:
@@ -414,6 +431,7 @@ def baseline(cfg: ProblemCfg, mode: str, st: State) -> None:
     ROUNDS_LOG.parent.mkdir(exist_ok=True, parents=True)
     with ROUNDS_LOG.open("a") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    record_case(cfg, row)
     profile = cfg.dir / "scratch/profile_best.txt"
     profile.parent.mkdir(exist_ok=True)
     profile.write_text(feedback)
@@ -560,4 +578,5 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
     ROUNDS_LOG.parent.mkdir(parents=True, exist_ok=True)
     with ROUNDS_LOG.open("a") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    record_case(cfg, rec)
     return rec
