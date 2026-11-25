@@ -15,4 +15,5 @@ cmd = ["claude", "-p", "{prompt}", "--permission-mode", "acceptEdits",
        "--allowedTools", "Read,Edit,Write,WebSearch,WebFetch,Bash(ls *),Bash(cat *)"]
 
 [codex-scout]
-cmd = ["codex", "exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "{prompt}"]
+# web_search="live"：Codex 托管的实时网页搜索（等同 --search），不依赖沙盒内命令的网络权限
+cmd = ["codex", "exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "-c", "web_search=\"live\"", "{prompt}"]
