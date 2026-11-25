@@ -42,3 +42,6 @@ problems/*/solution/*.best
 archive/auto_status.md
 archive/candidates/
 archive/autosubmit_limits.json
+
+# 第三方参考 kernel（harness.refs 按 problems/*/refs.toml 的固定 commit 检出）
+vendor/refs/

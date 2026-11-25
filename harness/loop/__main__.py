@@ -79,6 +79,14 @@ try:
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
     ap.error("another loop owns this problem in this checkout")
+from harness import refs as _refs
+if not _refs.load(cfg.slug) and not __import__("os").environ.get("HARNESS_NO_REFS"):  # 老题没有参考：先准备开源强参考，再开始搜索
+    import shutil as _sh, subprocess as _sp, sys as _sys
+    _scout = a.reflect_agent or ("claude" if _sh.which("claude") else a.agent.split(",")[0])
+    _r = _sp.run([_sys.executable, "-m", "harness.refs", "prepare", "--problem", cfg.slug, "--agent", _scout],
+                 cwd=cfg.dir.parents[1], capture_output=True, text=True)
+    print(json.dumps({"refs": _r.stdout.strip()[-400:] or _r.stderr.strip()[-400:]}, ensure_ascii=False), flush=True)
+    cfg.oracle = ProblemCfg.load(a.problem).oracle  # prepare 只会改 problem.toml 的 oracle
 st = load_state(cfg, a.eval_mode)
 st.submissions_left = a.max_submissions
 baseline(cfg, a.eval_mode, st)

@@ -8,3 +8,11 @@ cmd = ["claude", "-p", "{prompt}", "--permission-mode", "acceptEdits",
 
 [codex]
 cmd = ["codex", "exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "{prompt}"]
+
+# 找参考 kernel 的 scout：允许联网搜索（只写 refs.toml；代码由 harness.refs 用 git 检出，agent 不执行它）
+[claude-scout]
+cmd = ["claude", "-p", "{prompt}", "--permission-mode", "acceptEdits",
+       "--allowedTools", "Read,Edit,Write,WebSearch,WebFetch,Bash(ls *),Bash(cat *)"]
+
+[codex-scout]
+cmd = ["codex", "exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "{prompt}"]

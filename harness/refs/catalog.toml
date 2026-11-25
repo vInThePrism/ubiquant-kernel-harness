@@ -1,0 +1,88 @@
+# 强参考 kernel 库目录（2026-11-25 核实仓库存在、路径存在、许可证）。scout agent 先在这里挑，没有合适的再上网搜。
+# role 建议：seed = 可移植成种子解（许可证宽松、CUDA C++、尽量自包含）；oracle = 给 ForgeKernel teacher 蒸馏架构；
+#           related = 只读借鉴；spec = 题目定义（平台基于 Tensara，题名通常一致）。
+# license 以 fetch 时实际读到的 LICENSE 文件为准；没有许可证的仓库只能读、不能复制代码。
+
+[tensara-problems]
+repo = "tensara/problems"
+role = "spec"
+paths = ["problems/{slug}/def.py", "problems/{slug}/problem.md"]
+why = "平台题目定义与参考实现（Tensara 同源）：签名、dtype、测试 shape、容差。无许可证，只读。"
+match = ["*"]
+
+[sgemm-cuda]
+repo = "siboehm/SGEMM_CUDA"
+role = "seed"
+paths = ["src/kernels/10_kernel_warptiling.cuh", "src/kernels/9_kernel_autotuned.cuh", "src/kernels/12_kernel_double_buffering.cuh", "src/runner.cu"]
+why = "FP32 SGEMM，纯 CUDA 无依赖，warptiling 版约 cuBLAS 90%+。FP32 矩阵乘/幂/批量 GEMM 的首选种子。MIT。"
+match = ["matmul", "gemm", "matrix", "fp32", "float", "power", "linear"]
+
+[fast-cu]
+repo = "pranjalssh/fast.cu"
+role = "seed"
+paths = ["h100/matmul/matmul_10.cuh", "h100/matmul/matmul_11.cuh", "h100/matmul/matmul_12.cuh", "h100/matmul.cu"]
+why = "H100 BF16 GEMM，纯 CUDA 手写 WGMMA + TMA + warp specialization，无 CUTLASS，超过 cuBLAS。BF16/FP16 GEMM 种子。MIT。"
+match = ["matmul", "gemm", "bf16", "fp16", "half", "wgmma", "tma", "hopper"]
+
+[cuda-hgemm]
+repo = "Bruce-Lee-LY/cuda_hgemm"
+role = "seed"
+paths = ["src/mma/mma_async_stage4.cu", "src/mma/mma_async_stage3.cu", "src/main.cu"]
+why = "FP16 HGEMM，mma.sync PTX + cp.async 多级流水，自包含。MIT。"
+match = ["gemm", "matmul", "fp16", "half"]
+
+[deepgemm]
+repo = "deepseek-ai/DeepGEMM"
+role = "oracle"
+paths = ["deep_gemm/include/deep_gemm/impls/sm90_fp8_gemm_1d2d.cuh", "deep_gemm/include/deep_gemm/impls/sm90_bf16_gemm.cuh", "deep_gemm/include/deep_gemm/impls/sm90_tf32_hc_prenorm_gemm.cuh", "deep_gemm/include/deep_gemm/mma/sm90.cuh"]
+why = "Hopper FP8/BF16/grouped(MoE) GEMM，DeepSeek 生产实现；依赖 CuTe 头文件，平台不能直接用，适合做 oracle。MIT。"
+match = ["fp8", "moe", "grouped", "gemm", "expert", "tf32"]
+
+[cutlass-cutedsl-hopper]
+repo = "NVIDIA/cutlass"
+role = "oracle"
+paths = ["examples/python/CuTeDSL/cute/hopper/kernel/dense_gemm/dense_gemm_persistent.py", "examples/python/CuTeDSL/cute/hopper/kernel/attention/fmha.py", "examples/python/CuTeDSL/cute/hopper/kernel/cta_norm/cta_norm.py", "examples/python/CuTeDSL/cute/hopper/kernel/grouped_gemm/grouped_gemm.py", "examples/27_ampere_3xtf32_fast_accurate_tensorop_gemm/27_ampere_3xtf32_fast_accurate_tensorop_gemm.cu"]
+why = "NVIDIA 官方 Hopper CuTe DSL 示例（平台支持 CuTe DSL 4.3.5）与 3xTF32（用 tensor core 做 FP32 精度 GEMM）。BSD-3。"
+match = ["gemm", "matmul", "matrix", "float", "attention", "norm", "grouped", "moe", "fp32", "tf32", "cute"]
+
+[thunderkittens]
+repo = "HazyResearch/ThunderKittens"
+role = "oracle"
+paths = ["kernels/gemm/bf16_h100/bf16_h100_gemm.cu", "kernels/attention/mha_h100/mha_h100.cu", "kernels/layernorm/layernorm.cu"]
+why = "H100 tile 原语写的 GEMM/attention/layernorm，依赖自家头文件。MIT。"
+match = ["attention", "gemm", "layernorm", "norm", "hopper"]
+
+[flash-attention-3]
+repo = "Dao-AILab/flash-attention"
+role = "oracle"
+paths = ["hopper/flash_fwd_kernel_sm90.h", "hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp", "hopper/softmax.h", "hopper/epilogue_fwd.hpp"]
+why = "FlashAttention-3：Hopper attention 前向（含 learnable sink 支持）的事实标准。BSD-3。"
+match = ["attention", "softmax", "sink", "gqa", "mha", "flash"]
+
+[flashinfer]
+repo = "flashinfer-ai/flashinfer"
+role = "related"
+paths = ["include/flashinfer/norm.cuh", "include/flashinfer/activation.cuh", "include/flashinfer/attention/hopper/mainloop.cuh", "include/flashinfer/sampling.cuh"]
+why = "推理算子库：norm、activation、Hopper attention、采样。Apache-2.0。"
+match = ["norm", "rmsnorm", "activation", "silu", "swiglu", "gelu", "attention", "sampling", "topk"]
+
+[vllm-csrc]
+repo = "vllm-project/vllm"
+role = "seed"
+paths = ["csrc/activation_kernels.cu", "csrc/layernorm_kernels.cu", "csrc/moe/moe_align_sum_kernels.cu", "csrc/moe/grouped_topk_kernels.cu"]
+why = "vLLM 的自包含 CUDA 算子：activation（silu_and_mul 等）、layernorm、MoE 对齐/路由。Apache-2.0。"
+match = ["silu", "swiglu", "gelu", "activation", "layernorm", "rmsnorm", "norm", "moe", "topk", "routing"]
+
+[quack]
+repo = "Dao-AILab/quack"
+role = "seed"
+paths = ["quack/rmsnorm.py", "quack/softmax.py", "quack/cross_entropy.py", "quack/activation.py"]
+why = "CuTe DSL 写的显存带宽受限算子（norm/softmax/CE），接近带宽上限。Apache-2.0。"
+match = ["softmax", "norm", "rmsnorm", "layernorm", "cross", "entropy", "loss", "kl", "reduction", "cute"]
+
+[flashmla]
+repo = "deepseek-ai/FlashMLA"
+role = "oracle"
+paths = ["csrc"]
+why = "DeepSeek Hopper MLA / 稀疏 attention 内核。MIT。"
+match = ["mla", "sparse", "indexer", "dsa", "decode"]

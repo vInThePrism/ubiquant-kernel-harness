@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -20,18 +21,26 @@ from autosubmit.parsers import parse_problem_url
 
 REPO = Path(__file__).resolve().parents[2]
 
-SEED_PROMPT = """读 AGENTS.md、{d}/spec/problem.md（平台题目页的文本）和 {d}/spec/{starter}（平台给的起始代码），参考 problems/gemm-relu/solution/solution.cu 的结构。只做下面三件事，然后退出：
-1) 写 {d}/notes.md：函数签名、数据类型与内存布局、算子的精确数学定义、所有测试 shape、基础分与标程耗时（若题面给出）、题面实现约束、待人类确认。用自己的话写，不复制题面原文。
-2) 写 {solution}：正确优先的简单实现，签名与起始代码完全一致，不加 @schedule 段。
+SEED_PROMPT = """读 AGENTS.md、{d}/spec/problem.md（平台题目页的文本）、{d}/spec/{starter}（平台给的起始代码）和 {d}/refs.toml（已检出的开源强参考，文件在 vendor/refs/ 下）。**不要从零写**：以 role = "seed" 的参考为基础移植。
+{refs}
+只做下面几件事，然后退出：
+1) 写 {d}/notes.md：函数签名、数据类型与内存布局、算子的精确数学定义、所有测试 shape、基础分与标程耗时（若题面给出）、题面实现约束、待人类确认；再写「参考来源」一节：用了哪个仓库哪个文件（commit、许可证）、它和本题的差异、移植时改了什么。用自己的话写，不复制题面原文。spec 参考（tensara/problems 的 def.py）给出平台同源的签名、测试 shape 和参考实现，用来核对语义。
+2) 写 {solution}：把 seed 参考移植成自包含的 CUDA C++（只用 CUDA/标准库头文件，不能 include CUTLASS/CuTe/Thrust），保留它的核心结构（tile、warptiling、向量化访存、双缓冲等），签名与起始代码完全一致，不加 @schedule 段；先保证正确（边界、非整除尺寸、题面所有参数取值）。复制了参考代码就在文件头注释里保留原版权与许可声明。
 3) 若题面给出的基础分与 {d}/problem.toml 中的 base 不同，改正 base；若给出标程总耗时，加一行 t_std_ms（毫秒）。
-4) 看 vendor/forgekernel/kernels/ 下有没有结构相近的高性能参考（如 GEMM 类题看 gemm/gemm_fp16、gemm/fp8_gemm，attention 类看 attention/）。有就在 {d}/problem.toml 加一行 oracle = ["相对仓库的路径", ...]，并在 notes.md 写明它和本题的差异；没有就不加。
 最后运行 python -m harness.lint --lang {lang} {solution}，error 必须清零。"""
 
 REFRESH_PROMPT = """{d} 下已有旧比赛留下的 notes.md 和 {solution}，但题面可能变了。读 AGENTS.md、{d}/spec/problem.md 和 {d}/spec/{starter}，只做下面几件事，然后退出：
 1) 按新题面重写 {d}/notes.md（同 init 要求：签名、布局、数学定义、shape、基础分与标程耗时、约束、待人类确认），用自己的话写。
-2) 若 {solution} 的签名或语义与新起始代码不一致，改成正确优先的实现；一致则保留。
+2) 若 {solution} 的签名或语义与新起始代码不一致，以 {d}/refs.toml 中 role = "seed" 的开源参考为基础重新移植（不要从零写，复制须保留许可声明）；一致则保留。
 3) 核对 {d}/problem.toml 的 base；若题面给出标程总耗时，加一行 t_std_ms（毫秒）。
 最后运行 python -m harness.lint --lang {lang} {solution}，error 必须清零。"""
+
+
+def refs_summary(slug: str) -> str:
+    from harness import refs
+    rows = [r for r in refs.load(slug) if str(r.get("status", "")).startswith("ok")]
+    return "\n".join(f"- [{r['role']}] {r['repo']}（{r.get('license')}）：{r.get('why', '')[:200]}；文件："
+                     + ", ".join(f for f in refs.files(slug) if refs.local_dir(r['repo']).name in f)[:600] for r in rows)
 
 
 def _last_json(stdout: str) -> dict:
@@ -55,6 +64,8 @@ def main(argv=None) -> int:
     ap.add_argument("--refetch-only", action="store_true", help="只刷新 spec/，不调用 agent")
     ap.add_argument("--run-retries", type=int, default=3,
                     help="种子用平台 Run 验证（不占提交名额），失败交回 agent 修的次数；-1 = 不用 Run")
+    ap.add_argument("--no-refs", dest="refs", action="store_false", help="不准备开源参考（不推荐）")
+    ap.add_argument("--scout-agent", help="找参考的 agent（默认装了 claude 就用 claude，可联网搜索）")
     ap.add_argument("--skip-fetch", action="store_true", help="spec/ 已抓好（一键模式先串行抓题，再并行写种子）")
     args = ap.parse_args(argv)
 
@@ -81,12 +92,21 @@ def main(argv=None) -> int:
         text = re.sub(r'(?m)^t_std_ms\s*=.*\n?', "", text)
         toml_path.write_text(text)
     starter = "starter" + (".cu" if args.lang == "cuda" else ".py")
+    if not args.refetch_only and args.refs:
+        # 先准备开源强参考：scout（可联网）→ git 检出 → 关键词兜底；保证有一个强 base 可移植
+        scout = args.scout_agent or ("claude" if shutil.which("claude") else args.agent)
+        r = subprocess.run([sys.executable, "-m", "harness.refs", "prepare", "--problem", slug, "--agent", scout],
+                           cwd=REPO, capture_output=True, text=True)
+        print(r.stdout.strip()[-1500:], flush=True)
+        if r.returncode:
+            print(f"没能准备参考 kernel：{r.stderr[-800:]}", file=sys.stderr)
+            return 1
     if args.refetch_only or ((REPO / solution).exists() and not refresh):
         print(f"保留已有解文件 {solution}", file=sys.stderr)
     else:
         tpl = tomllib.loads((REPO / "harness/loop/agents.toml").read_text())[args.agent]["cmd"]
         tmpl = REFRESH_PROMPT if (REPO / solution).exists() else SEED_PROMPT
-        prompt = tmpl.format(d=d, starter=starter, solution=solution, lang=args.lang)
+        prompt = tmpl.format(d=d, starter=starter, solution=solution, lang=args.lang, refs=refs_summary(slug))
         rc = subprocess.run([c.replace("{prompt}", prompt) for c in tpl], cwd=REPO).returncode
         if rc or not (REPO / solution).exists():
             print(f"agent 退出码 {rc}，或没有写出 {solution}", file=sys.stderr)

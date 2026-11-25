@@ -11,7 +11,7 @@
 
 **每道题的流程**
 
-1. 抓题面 → agent 写 `notes.md` 和正确优先的种子解 → **平台 Run 验证**（只跑 sample，不占提交名额），没过就把编译报错 / sample 差异交回 agent 修，最多 3 次。
+1. 抓题面 → **找开源强参考**（`harness.refs`：claude 读 `harness/refs/catalog.toml` 的已核实库目录、必要时联网搜 GitHub，写 `refs.toml`；脚本按固定 commit 稀疏检出到 `vendor/refs/`，识别许可证；找不到就按关键词兜底，保证一定有 seed；平台同源的 `tensara/problems` 题目定义也一并拉下）→ agent **从 seed 参考移植**种子解（不从零写，保留许可声明），参考同时作为 ForgeKernel teacher 的 oracle → **平台 Run 验证**（只跑 sample，不占提交名额），没过就把编译报错 / sample 差异交回 agent 修，最多 3 次。
 2. 搜索循环，每轮：
    - 编码 agent（默认 codex）按 `insights.md` 的假设改一处 → schedule/lint/规则检查；
    - **平台 Run 关卡**：编译失败或 sample 算错，把平台报错交回 agent 修（最多 3 次），一直不过就记为失败、**不提交**；

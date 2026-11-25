@@ -36,7 +36,7 @@
 ## 怎么想（第一性原理）
 1. 结合题目与实测，用 `harness.sol` 估计每个用例是访存受限还是计算受限，以及离极限多远。暂定 tensor 峰值不能用于停止搜索。
 2. 读 `insights.md`（反思轮写的"证据 → 机制 → 排序假设"）和 `wins_traps.md`。编码轮从 insights 里选一条假设实现，并给出预测耗时；预测与实测的偏差会被统计，用来校正你对瓶颈的判断。
-3. 能借鉴成熟实现的结构（DeepGEMM、FlashAttention-3、CUTLASS 的 Hopper 设计思路）就借鉴，但代码必须自包含。
+3. 每道题都有开源强参考（`problems/<题>/refs.toml`，文件在 `vendor/refs/`，由 `harness.refs` 按固定 commit 检出）：种子解从 seed 参考移植，不从零写；之后的轮次继续借鉴其结构。代码必须自包含（不能 include CUTLASS/CuTe/Thrust）；复制代码须在文件头保留原许可声明，license 为 NONE 的只能读不能复制。
 4. 改动优先级：算法/精度方案 > 数据搬运（TMA、向量化、复用）> tensor core 路径（wgmma）> 流水线深度/tile > 启动参数。
 5. prompt 里的「参考代际」是必须超越的版本，列出历代已验证的架构决策和适用条件（helped/hurt 的 shape）；这些决策可以推翻。「经验图检索」是实测记录，读源码和分 shape 结果再判断。`docs/knowledge/facts.json` 里 certified 的条目是平台探针实测的事实。
 6. prompt 出现「里程碑模式」时（ForgeKernel 架构优先课程，docs/FORGE.md）：本轮只实现给出的那一行决策，round_report 写 `milestone_decision:`；里程碑给的是决策和参数，硬件接口的写法查 `vendor/forgekernel/hw_kb/cutedsl/sm90/`。M0 冻结后不要改架构，需要改时在 conclusion_if_loss 写明理由，由 teacher 修订。

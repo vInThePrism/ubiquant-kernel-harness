@@ -152,6 +152,24 @@ def _git(*args: str) -> str:
         return subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True, check=True).stdout
 
 
+def reference_block(cfg: ProblemCfg, inputs: list, *, milestone: bool) -> str:
+    """开源强参考（harness.refs）：只读放进工作副本，prompt 里列出路径与许可。
+    有里程碑时遵守 ForgeKernel L0 边界：oracle 文件只给 teacher，学生只看 spec/related。"""
+    from harness import refs
+    rows = [r for r in refs.load(cfg.slug) if str(r.get("status", "")).startswith("ok")]
+    if not rows:
+        return ""
+    roles = ("spec", "related") if milestone else ("seed", "oracle", "related", "spec")
+    paths = refs.files(cfg.slug, roles)
+    inputs.extend(Path(x) for x in paths)
+    lines = [f"- {r['repo']}@{str(r.get('commit', ''))[:10]} [{r['role']}, {r.get('license')}]：{r.get('why', '')[:160]}"
+             for r in rows if r.get("role") in roles]
+    return ("\n\n## 开源强参考（只读，在工作副本 vendor/refs/ 下；见 problems/{s}/refs.toml）\n".format(s=cfg.slug)
+            + "\n".join(lines) + "\n" + "\n".join(f"  - {x}" for x in paths[:20])
+            + "\n优先借鉴它们已验证的结构（tile、流水线、访存布局）；复制代码须在解文件头保留原许可声明；"
+              "license 为 NONE 的只能读、不能复制。spec 是平台同源的题目定义（签名、shape、容差）。\n")
+
+
 def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCfg, outputs: set[str], *, rounds=(), seed=None, candidate=None, destinations=None) -> int:
     tpl = tomllib.loads((REPO / "harness/loop/agents.toml").read_text())[agent]["cmd"]
     from .zoo import retrieve
@@ -178,6 +196,7 @@ def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCf
     if milestone_block:
         prompt += "\n\n" + milestone_block
         inputs.append(Path("problems") / cfg.slug / "milestone.md")
+    prompt += reference_block(cfg, inputs, milestone=bool(milestone_block))
     prompt += cross_run_context(cfg, seed or REPO / cfg.solution, tags, inputs_out := [], hot=prompt,
                                 query_extra=milestone_block or "")
     inputs.extend(inputs_out)
