@@ -280,13 +280,20 @@ class Runner:
                     self.done[slug] = f"连续 3 次没交出东西，需要人看 logs/auto-{slug}.log"
             else:
                 self.idle_launches[slug] = 0
+            if proc.returncode == 0 and spent:
+                self.crashes[slug] = 0
             if proc.returncode == 75:  # 实现层报告 agent 额度/登录失效：冷却 15 分钟再试，不算崩溃
                 self.cooldown[slug] = time.time() + 900
                 say(f"⏸ {slug}：agent 额度用完或登录失效，15 分钟后自动重试（期间不消耗提交）")
             elif proc.returncode not in (0, None) and spent < allow:
                 self.crashes[slug] += 1
-                if self.crashes[slug] >= 12:
-                    self.done[slug] = f"驱动反复中断，看 logs/auto-{slug}.log 末尾"
+                # 崩溃后退避（1,2,4…分钟，最多 10 分钟），不要每 10 秒原地重启刷屏；期间可以热修代码
+                # 不因崩溃放弃这道题（放弃会让调度误以为“全部满分”进入阶段 2）；退避到 10 分钟一直重试，
+                # 实现层热修后自动恢复
+                self.cooldown[slug] = time.time() + min(600, 60 * 2 ** (self.crashes[slug] - 1))
+                if self.crashes[slug] >= 3:
+                    say(f"⚠ {slug}：驱动已连续 {self.crashes[slug]} 次中断，{int(self.cooldown[slug] - time.time()) // 60} 分钟后重试；"
+                        f"原因看 logs/auto-{slug}.log 末尾")
             say(f"■ {slug} 本轮结束：用了 {spent}/{allow} 次（退出码 {proc.returncode}）"
                 + (f"，标记完成：{self.done[slug]}" if slug in self.done else ""))
             self.write_status()
@@ -294,13 +301,16 @@ class Runner:
     def write_status(self) -> None:
         lines = [f"# {self.contest} 自动搜索状态（{time.strftime('%m-%d %H:%M:%S')}）", "",
                  ("阶段 1：先把每道题做到满分 1500，满分题的剩余名额分给其他题" if self.phase1()
-                  else "阶段 2：全部满分，继续提速冲排名"), "",
+                  else "阶段 2：全部满分，继续提速冲排名" if all(self.reached(x) for x in self.slugs)
+                  else "阶段 2：未满分的题名额已用完，剩余名额给其他题继续提速"), "",
                  f"已用提交 {used(self.contest)}/{self.budget}", "",
                  "| 题目 | 最好总耗时 μs | 分数 | 满分所需 μs | 已用/可用提交 | 状态 |", "|---|---|---|---|---|---|"]
         for s in self.slugs:
             b, t = best(self.contest, s), target_us(s)
             state = self.done.get(s) or ("搜索中" if s in self.procs else
-                                         ("已满分，等其他题满分后再提速" if self.phase1() and self.reached(s) else "排队"))
+                                         ("已满分，等其他题满分后再提速" if self.phase1() and self.reached(s) else
+                                          (f"等待重试（{time.strftime('%H:%M', time.localtime(self.cooldown[s]))}）"
+                                           if self.cooldown.get(s, 0) > time.time() else "排队")))
             lines.append(f"| {s} | {b.get('total_us', '—')} | {b.get('points', '—')} | "
                          f"{f'{t:.1f}' if t else '—'} | {used(self.contest, s)}/{self.cap(s) if self.cap(s) is not None else '—'} | {state} |")
         STATUS.parent.mkdir(parents=True, exist_ok=True)

@@ -3,10 +3,10 @@
 --eval:  platform        只用平台（无 GPU 时）
          local           只用本地 GPU（ncu 摘要自动进入上下文）
          local+platform  本地先筛，本地确认变快才提交平台（推荐，有 GPU 时）"""
-import argparse, json
+import argparse, json, time
 import fcntl
 from pathlib import Path
-from .driver import baseline, ProblemCfg, load_state, one_round, reflect
+from .driver import REPO, baseline, ProblemCfg, load_state, one_round, reflect
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--problem", required=True)
@@ -109,6 +109,36 @@ if a.calibration:
         ap.error("calibration must match the local GPU and compute dtype and contain positive rates")
     calibrated_bound = bound(baseline_row["local_cases"], definition, cal)
 agents = a.agent.split(",")
+all_agents = list(agents)
+benched: dict[str, float] = {}  # agent -> 额度恢复的时间戳（不再永久剔除：codex 3:29 恢复后要能接着用）
+
+
+def quota_reset_at(agent: str) -> float:
+    """从该 agent 最新日志里读 “try again at 3:29 PM”；读不到就 20 分钟后再试。"""
+    import re, datetime as dt
+    logs = sorted((REPO / "logs").glob(f"{cfg.slug}-*-{agent}*.log"), key=lambda q: q.stat().st_mtime)
+    text = logs[-1].read_text(errors="replace")[-4000:] if logs else ""
+    m = re.search(r"try again at (\d{1,2}):(\d{2})\s*([AP]M)?", text, re.I)
+    if m:
+        h, mi = int(m.group(1)), int(m.group(2))
+        if m.group(3):
+            h = h % 12 + (12 if m.group(3).upper() == "PM" else 0)
+        now = dt.datetime.now()
+        t = now.replace(hour=h, minute=mi, second=0, microsecond=0)
+        if t <= now:
+            t += dt.timedelta(days=1)
+        return t.timestamp() + 60
+    return time.time() + 1200
+
+
+def refresh_agents() -> None:
+    for name, until in list(benched.items()):
+        if time.time() >= until:
+            del benched[name]
+            agents[:] = [x for x in all_agents if x not in benched]
+            print(json.dumps({"agent_back": name, "active": agents}), flush=True)
+
+
 if a.evolve:
     cfg.evolve_agent = a.evolve_agent or agents[0]
     cfg.evolve_accept = a.evolve_accept
@@ -127,6 +157,7 @@ maybe_distill()
 cfg.warm_cap, cfg.cold_cap, cfg.context_window = a.warm_cap, a.cold_cap, a.context_window
 ragent = a.reflect_agent or agents[0]
 for i in range(a.rounds):
+    refresh_agents()
     if a.target_us and st.best_total_us and st.best_total_us <= a.target_us:
         print(json.dumps({"stop": "target reached", "best_total_us": st.best_total_us}), flush=True)
         break
@@ -141,7 +172,8 @@ for i in range(a.rounds):
     maybe_distill()
     due = (a.reflect_every and st.n_rounds > 0 and st.n_rounds % a.reflect_every == 0) or (st.no_gain_rounds > 0 and st.no_gain_rounds % a.plateau == 0)
     if due and st.n_rounds > 0:
-        print(json.dumps({"reflect": reflect(cfg, ragent, st, a.timeout)}, ensure_ascii=False), flush=True)
+        r_agent = ragent if ragent not in benched else agents[0]
+        print(json.dumps({"reflect": reflect(cfg, r_agent, st, a.timeout)}, ensure_ascii=False), flush=True)
     if a.family:
         from .beam import proposals
         batch = proposals(cfg, st, agents, a.family, a.beam_width, a.plateau, a.timeout)
@@ -163,7 +195,9 @@ for i in range(a.rounds):
         if rec.get("agent_rc") == 77:  # agent 额度用完或登录失效：换剩下的 agent 继续；都不行才退出 75 让调度器冷却
             if agent in agents and len(agents) > 1:
                 agents.remove(agent)
-                print(json.dumps({"agent_dropped": agent, "remaining": agents}), flush=True)
+                benched[agent] = quota_reset_at(agent)
+                print(json.dumps({"agent_dropped": agent, "remaining": agents,
+                                  "retry_at": time.strftime("%H:%M", time.localtime(benched[agent]))}), flush=True)
                 continue
             print(json.dumps({"pause": "agent quota/login", "agent": agent}), flush=True)
             raise SystemExit(75)

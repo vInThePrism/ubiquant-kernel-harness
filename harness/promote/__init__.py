@@ -135,7 +135,7 @@ def context(repo: Path, slug: str, budget_chars: int = 3000) -> str:
         return ""
     cur = json.loads((root(repo, slug) / f"g{gens[-1]['generation']}" / "reference.json").read_text())
     lines = [f"## 参考代际（第 {cur['generation']} 代；共 {len(gens)} 代）",
-             f"当前参考：{cur['kernel']}，{cur['total_us']:.1f} μs（{cur.get('backend')}）。下一代需要快过它 {NOISE_FLOOR:.1%} 以上才会成为新参考。",
+             f"当前参考：{cur.get('kernel')}，{cur.get('total_us') or 0:.1f} μs（{cur.get('backend')}）。下一代需要快过它 {NOISE_FLOOR:.1%} 以上才会成为新参考。",
              "当前架构决策：" + json.dumps(cur.get("decisions", {}), ensure_ascii=False)]
     if cur.get("hardware"):
         lines.append("该参考的硬件证据：" + json.dumps(cur["hardware"], ensure_ascii=False)[:900])
@@ -143,7 +143,9 @@ def context(repo: Path, slug: str, budget_chars: int = 3000) -> str:
     for g in reversed(gens[1:]):
         ref = json.loads((root(repo, slug) / f"g{g['generation']}" / "reference.json").read_text())
         v = ref.get("validated", {})
-        lines.append(f"- g{v.get('vs_generation')}→g{ref['generation']} {v.get('total_pct'):+.1f}% [{v.get('attribution')}] "
+        pct = v.get("total_pct")
+        pct = f"{pct:+.1f}%" if isinstance(pct, (int, float)) else "n/a"
+        lines.append(f"- g{v.get('vs_generation')}→g{ref.get('generation')} {pct} [{v.get('attribution')}] "
                      f"{json.dumps(v.get('decision_changes'), ensure_ascii=False)[:300]} "
                      f"helped={v.get('helped')} hurt={v.get('hurt')} | {str(ref.get('hypothesis'))[:120]}")
     lines.append("架构决策可以推翻：若测量显示瓶颈来自结构本身（例如 occupancy 被 smem 限制、grid 填不满 SM），"
