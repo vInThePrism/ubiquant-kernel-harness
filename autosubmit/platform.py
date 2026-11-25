@@ -107,27 +107,39 @@ def _app_bundle(executable: str) -> str | None:
     return None
 
 
-def _alive(port: int) -> bool:
+def _version(port: int) -> dict | None:
     import urllib.request
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=2) as r:
-            return r.status == 200
+            return json.loads(r.read().decode()) if r.status == 200 else None
     except Exception:
-        return False
+        return None
 
 
-def ensure_background_browser(pw, profile_dir: Path) -> int:
+def _alive(port: int, ws: str | None = None) -> bool:
+    """端口上有 CDP，而且（给了 ws 时）就是我们启动的那个浏览器进程。
+    2026-11-25：后台浏览器被关掉后端口被别的程序占用，连上去报 “Browser context management is not supported”。"""
+    v = _version(port)
+    return bool(v) and (ws is None or v.get("webSocketDebuggerUrl") == ws)
+
+
+def ensure_background_browser(pw, profile_dir: Path, force: bool = False) -> int:
     """后台常驻一个 Chromium（同一个登录 profile），窗口在屏幕外，macOS 上用 open -g 启动，不抢前台。
     之后所有 Run/Submit 都通过 CDP 连接它开新标签页。浏览器被关掉了就重新启动。"""
     import socket
     with open(str(BROWSER_STATE) + ".lock", "w") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         try:
-            port = json.loads(BROWSER_STATE.read_text()).get("port")
+            state = json.loads(BROWSER_STATE.read_text())
         except (OSError, ValueError):
-            port = None
-        if port and _alive(port):
+            state = {}
+        port = state.get("port")
+        if not force and port and state.get("ws") and _alive(port, state["ws"]):
             return port
+        # 同一 profile 的旧浏览器（状态文件丢了、卡死了）会占着 profile 锁，新进程会直接退出：先结束它。
+        # 只匹配我们专用 profile 的命令行，不会碰到你自己的 Chrome。
+        if subprocess.run(["pkill", "-f", f"user-data-dir={profile_dir}"], capture_output=True).returncode == 0:
+            time.sleep(1.5)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -147,8 +159,8 @@ def ensure_background_browser(pw, profile_dir: Path) -> int:
             subprocess.Popen([exe, *flags], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
         for _ in range(60):
-            if _alive(port):
-                BROWSER_STATE.write_text(json.dumps({"port": port}))
+            if (v := _version(port)):
+                BROWSER_STATE.write_text(json.dumps({"port": port, "ws": v.get("webSocketDebuggerUrl")}))
                 return port
             time.sleep(0.5)
         raise PlatformError("后台浏览器没能启动（检查 playwright install chromium 是否完成）")
@@ -172,7 +184,12 @@ class PlatformExecutor:
 
         self._pw = sync_playwright().start()
         port = ensure_background_browser(self._pw, self.profile_dir)
-        self._browser = self._pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+        try:
+            self._browser = self._pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+        except Exception:
+            # 端口上不是我们的浏览器（或它卡死了）：重新启动一个再连
+            port = ensure_background_browser(self._pw, self.profile_dir, force=True)
+            self._browser = self._pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
         self._ctx = self._browser.contexts[0] if self._browser.contexts else self._browser.new_context()
         self._ctx.on("page", _beijing_tz)  # 新标签页也按北京时间渲染
         self.page = self._ctx.new_page()
