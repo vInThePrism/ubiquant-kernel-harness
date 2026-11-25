@@ -20,7 +20,8 @@ def test_branch_uses_absolute_time_and_valid_source(tmp_path):
     assert choose_parent(rows, "seed", tmp_path, ".cu", 1)[0]["ts"] == "1"
 
 
-def test_last_submission_cannot_promote_unconfirmed(tmp_path):
+def test_last_submission_cannot_promote_unconfirmed(tmp_path, monkeypatch):
+    monkeypatch.setenv("HARNESS_PLATFORM_CONFIRM", "1")  # 复测已改为可选
     st = driver.State(best_total_us=100, submissions_left=1)
     with patch.object(driver, "platform_eval", return_value={"status": "ACCEPTED", "total_us": 70,
                                                              "submission_id": "s1"}) as worker:

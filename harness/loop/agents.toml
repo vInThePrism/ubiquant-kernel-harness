@@ -1,19 +1,38 @@
 # 每个 agent 是一条命令模板。{prompt} 会被替换成本轮指令（整段文本作为一个参数传入）。
 # 跨模型复用：驱动只依赖"能在仓库目录里读写文件、跑命令、读完指令后退出"的 CLI。
-# 标志位以各 CLI 的 --help 为准，装好后先手动跑一次核对。
+#
+# ── 模型与思考强度（改这里就行）─────────────────────────────────────────────
+# 驱动按任务难度选条目：
+#   难任务（编码轮：提出并实现结构性改动；反思轮：写 insights）→ [claude] / [codex]
+#   简单任务（平台 Run 报编译/样例错误后的修复）              → ["claude@easy"] / ["codex@easy"]
+#   找参考（联网搜开源 kernel，只写 refs.toml）               → [claude-scout] / [codex-scout]
+# 某个 "@easy" 条目删掉时，简单任务退回用同名的难任务条目。
+# claude：--model 可写 opus / sonnet / haiku 或完整模型 id。
+# codex ：-m 指定模型（不写=你 ~/.codex/config.toml 里的默认，目前是 gpt-6.1-sol）；
+#         model_reasoning_effort 可选 minimal / low / medium / high。
 
 [claude]
-cmd = ["claude", "-p", "{prompt}", "--permission-mode", "acceptEdits",
+cmd = ["claude", "-p", "{prompt}", "--model", "opus", "--permission-mode", "acceptEdits",
        "--allowedTools", "Read,Edit,Write,Bash(python -m harness.*),Bash(git diff*),Bash(cat *),Bash(ls *)"]
 
 [codex]
-cmd = ["codex", "exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "{prompt}"]
+cmd = ["codex", "exec", "--skip-git-repo-check", "--sandbox", "workspace-write",
+       "-c", "model_reasoning_effort=\"medium\"", "{prompt}"]
+
+["claude@easy"]
+cmd = ["claude", "-p", "{prompt}", "--model", "sonnet", "--permission-mode", "acceptEdits",
+       "--allowedTools", "Read,Edit,Write,Bash(python -m harness.*),Bash(git diff*),Bash(cat *),Bash(ls *)"]
+
+["codex@easy"]
+cmd = ["codex", "exec", "--skip-git-repo-check", "--sandbox", "workspace-write",
+       "-c", "model_reasoning_effort=\"low\"", "{prompt}"]
 
 # 找参考 kernel 的 scout：允许联网搜索（只写 refs.toml；代码由 harness.refs 用 git 检出，agent 不执行它）
 [claude-scout]
-cmd = ["claude", "-p", "{prompt}", "--permission-mode", "acceptEdits",
+cmd = ["claude", "-p", "{prompt}", "--model", "sonnet", "--permission-mode", "acceptEdits",
        "--allowedTools", "Read,Edit,Write,WebSearch,WebFetch,Bash(ls *),Bash(cat *)"]
 
 [codex-scout]
 # web_search="live"：Codex 托管的实时网页搜索（等同 --search），不依赖沙盒内命令的网络权限
-cmd = ["codex", "exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "-c", "web_search=\"live\"", "{prompt}"]
+cmd = ["codex", "exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "-c", "web_search=\"live\"",
+       "-c", "model_reasoning_effort=\"low\"", "{prompt}"]

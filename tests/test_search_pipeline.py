@@ -26,7 +26,8 @@ def accepted(t, submission_id=None):
     return {"status": "ACCEPTED", "total_us": t, "submission_id": submission_id}
 
 
-def test_platform_confirmation():
+def test_platform_confirmation(monkeypatch):
+    monkeypatch.setenv("HARNESS_PLATFORM_CONFIRM", "1")  # 复测已改为可选
     st = driver.State(best_total_us=100)
     for repeats, expected in [([accepted(89, "1"), accepted(97, "2")], "tie"),
                               ([accepted(80, "1"), accepted(82, "1")], "invalid"),

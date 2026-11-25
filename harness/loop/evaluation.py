@@ -1,5 +1,6 @@
 """Deterministic screening and confirmation policy, independent of worker implementations."""
 import math
+import os
 
 
 def decide(result: dict, best_total_us: float | None, margin: float) -> str:
@@ -53,7 +54,11 @@ def run_evaluation(file, incumbent, mode, st, margin, measure, gpu_lock):
         result["local_total_us"] = local["total_us"]
         result["local_cases"] = local.get("cases", [])
     # Only spend a second slot on a provisional improvement. Preserve both observations.
-    if st.best_total_us and decide(result, st.best_total_us, margin) == "keep":
+    # 平台评测默认不复测：平台成绩本身就是正式成绩（内部已多次计时），复测要么再花一次名额，
+    # 要么被 autosubmit 的同源码去重返回同一个提交 ID → 被判 Unconfirmed，所有提升都被丢掉
+    # （2026-11-25 实测：matrix-power 2980 μs、max-pool-3d 5620 μs 都因此没成为父代）。
+    confirm = os.environ.get("HARNESS_PLATFORM_CONFIRM") == "1"
+    if confirm and st.best_total_us and decide(result, st.best_total_us, margin) == "keep":
         repeat = measure("platform", file, "candidate")
         result["submission_ids"] = [result.get("submission_id"), repeat.get("submission_id")]
         result["samples_us"] = [result.get("total_us"), repeat.get("total_us")]

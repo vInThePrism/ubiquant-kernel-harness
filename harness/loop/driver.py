@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import json
 import shutil
 import subprocess
@@ -119,16 +120,35 @@ def render_prompt(cfg: ProblemCfg, st: State, plateau_n: int, digest_text: str =
     if st.no_gain_rounds >= plateau_n:
         directive = (f"## 停滞诊断\n已连续 {st.no_gain_rounds} 轮无提升。先从用例对照或 profile 提出可证伪的解释，再决定是否换算法家族"
                      "（例如换精度拆分方式、换 wgmma/TMA 路径、换 persistent 调度），说明什么结果会推翻假设。")
-    return tpl.format(solution=cfg.solution, problem_dir=f"problems/{cfg.slug}", contest=cfg.contest,
+    return lean_block(cfg) + tpl.format(solution=cfg.solution, problem_dir=f"problems/{cfg.slug}", contest=cfg.contest,
                       slug=cfg.slug, lang=cfg.lang, best_line=best, t_std_ms=cfg.t_std_ms or "未知",
                       digest=digest_text, profile=profile_text, directive=directive,
                       champions=champions_text(case_champions(st.recent), Path(cfg.solution).suffix, cfg.slug))
 
 
+def has_local_gpu() -> bool:
+    return shutil.which("nvidia-smi") is not None and shutil.which("nvcc") is not None
+
+
+def lean_block(cfg: ProblemCfg) -> str:
+    """没有本地 GPU 时（平台轨）收窄工具面：日志显示 agent 每轮把十几个只在 GPU 机上有用的命令都试一遍，
+    还会加载 ~/.codex 里的 superpowers 等技能，白烧几万 token。"""
+    if has_local_gpu() or os.environ.get("HARNESS_FULL_TOOLS"):
+        return ""
+    return ("## 本机没有 GPU（只靠平台评测）——省 token 规则，优先于下文与 AGENTS.md\n"
+            "- 只用这三个工具：`python -m harness.lint`、`python -m harness.preflight --check-only`（schedule/常量检查）、"
+            "`python -m harness.sol`。不要运行 harness.local / profile / probe / seal / forge / experience / evolve / refs，"
+            "它们在这台机器上不可用或与本轮无关（失败语料与经验已附在本 prompt 里）。\n"
+            "- 不要加载或阅读任何 skills / plugins（如 superpowers 的 brainstorming、code-review 等）。\n"
+            "- 不要浏览 `harness/` 源码和 `docs/`；只有写 schedule v2 流水线时才读 `docs/SCHEDULE_V2.md`。\n"
+            f"- `problems/{cfg.slug}/notes.md` 很长：只读最后 120 行；往里写时只追加本轮 ≤15 行。\n"
+            "- 当前解文件就是平台上最快的已验证版本，在它上面改；除非要合并逐形状冠军，不要翻 archive/ 里的旧候选。\n\n")
+
+
 def render_reflect_prompt(cfg: ProblemCfg, n_rounds: int, digest_text: str, profile_text: str, rounds=()) -> str:
     tpl = (REPO / "harness/loop/reflect_prompt.md").read_text()
     champs = champions_text(case_champions(rounds), Path(cfg.solution).suffix, cfg.slug)
-    return tpl.format(problem_dir=f"problems/{cfg.slug}", slug=cfg.slug, solution=cfg.solution,
+    return lean_block(cfg) + tpl.format(problem_dir=f"problems/{cfg.slug}", slug=cfg.slug, solution=cfg.solution,
                       digest=digest_text, profile=profile_text, n_rounds=n_rounds, champions=champs)
 
 
@@ -173,8 +193,14 @@ def reference_block(cfg: ProblemCfg, inputs: list, *, milestone: bool) -> str:
               "license 为 NONE 的只能读、不能复制。spec 是平台同源的题目定义（签名、shape、容差）。\n")
 
 
-def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCfg, outputs: set[str], *, rounds=(), seed=None, candidate=None, destinations=None) -> int:
-    tpl = tomllib.loads((REPO / "harness/loop/agents.toml").read_text())[agent]["cmd"]
+def agent_template(agent: str, tier: str = "hard") -> list[str]:
+    """难任务用 [agent]，简单任务优先用 ["agent@easy"]（没配就退回 [agent]）。"""
+    table = tomllib.loads((REPO / "harness/loop/agents.toml").read_text())
+    return table.get(f"{agent}@{tier}", table[agent])["cmd"]
+
+
+def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCfg, outputs: set[str], *, rounds=(), seed=None, candidate=None, destinations=None, tier: str = "hard") -> int:
+    tpl = agent_template(agent, tier)
     from .zoo import retrieve
     hits = retrieve(REPO, cfg, seed or REPO / cfg.solution)
     if hits:
@@ -459,6 +485,49 @@ def reuse_platform_baseline(cfg: ProblemCfg, st: State, sha: str, schedule) -> b
     return True
 
 
+def adopt_best_platform(cfg: ProblemCfg, st: State, sol: Path) -> bool:
+    """父代 = 平台上已验证最快的候选。
+
+    修复 2026-11-25 的事故：复测被去重 → 判 Unconfirmed，最快的候选没被采纳，解文件一直停在慢的种子上，
+    每轮 agent 都要自己去 archive 里翻出快版本再移植。这里在启动时把它们找回来（只认首测 ACCEPTED 的）。"""
+    def accepted(r):
+        st_ = str(r.get("status")).upper()
+        return st_ == "ACCEPTED" or (st_ == "UNCONFIRMED" and r.get("reason") == "missing distinct submission IDs")
+    rows = [r for r in st.recent if r.get("slug") == cfg.slug and r.get("contest") == cfg.contest
+            and r.get("mode") == "platform" and accepted(r) and isinstance(r.get("total_us"), (int, float))
+            and r["total_us"] > 0 and r.get("candidate_sha") and r.get("ts")]
+    if not rows:
+        return False
+    best = min(rows, key=lambda r: r["total_us"])
+    cur_sha = hashlib.sha256(sol.read_bytes()).hexdigest()
+    if best["candidate_sha"] == cur_sha:
+        return False  # 已经是它：交给 reuse_platform_baseline
+    src = REPO / "archive/candidates" / cfg.slug / (best["ts"] + sol.suffix)
+    if not src.is_file() or hashlib.sha256(src.read_bytes()).hexdigest() != best["candidate_sha"]:
+        return False
+    if not lint_file(cfg, src)["ok"]:
+        return False
+    shutil.copyfile(src, sol)
+    st.scope = measurement_scope(cfg, "platform", REPO, None)
+    st.n_rounds = sum(r.get("change_class") != "baseline" for r in st.recent)
+    st.no_gain_rounds = 0
+    st.best_total_us, st.best_points, st.best_local_us = best["total_us"], best.get("points"), None
+    row = {"ts": str(time.time_ns()), "scope": st.scope, "slug": cfg.slug, "contest": cfg.contest, "mode": "platform",
+           "lang": cfg.lang, "candidate_sha": best["candidate_sha"], "change_class": "baseline",
+           "hypothesis": f"adopt fastest platform-accepted candidate {best['ts']}", "decision": "keep",
+           "status": "ACCEPTED", "backend": "platform", "total_us": best["total_us"], "points": best.get("points"),
+           "cases": best.get("cases"), "parent_ts": best["ts"]}
+    st.recent.append(row)
+    ROUNDS_LOG.parent.mkdir(exist_ok=True, parents=True)
+    with ROUNDS_LOG.open("a") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    soft(row, "git_add", _git, "add", "--", cfg.solution)
+    soft(row, "git_commit", _git, "commit", "-q", "-m", f"[{cfg.slug}] adopt {best['total_us']} us platform best", "--", cfg.solution)
+    print(json.dumps({"baseline": "adopted", "from": best["ts"], "total_us": best["total_us"],
+                      "points": best.get("points")}), flush=True)
+    return True
+
+
 def baseline(cfg: ProblemCfg, mode: str, st: State) -> None:
     """Measure the actual checked-out parent when starting a search (also after switching GPUs)."""
     sol = REPO / cfg.solution
@@ -478,6 +547,8 @@ def baseline(cfg: ProblemCfg, mode: str, st: State) -> None:
     if not lint_file(cfg)["ok"]:
         raise SystemExit("baseline failed lint")
     observations = []
+    if mode == "platform" and adopt_best_platform(cfg, st, sol):
+        return
     sha = hashlib.sha256(sol.read_bytes()).hexdigest()
     if mode == "platform" and reuse_platform_baseline(cfg, st, sha, schedule):
         return
@@ -620,7 +691,7 @@ def platform_run_gate(cfg: ProblemCfg, agent: str, candidate: Path, timeout_s: i
         prompt = REPAIR_PROMPT.format(solution=cfg.solution, why=why, lang=cfg.lang, slug=cfg.slug)
         log = REPO / "logs" / f"{cfg.slug}-{rec['ts']}-{agent}-repair{attempt}.log"
         rc = run_agent(agent, prompt, timeout_s, log, cfg, {cfg.solution, f"problems/{cfg.slug}/notes.md"},
-                       rounds=st.recent, seed=candidate, candidate=candidate)
+                       rounds=st.recent, seed=candidate, candidate=candidate, tier="easy")
         if rc:
             checks.append({"attempt": attempt, "status": f"repair agent rc={rc}"})
             break
