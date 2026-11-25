@@ -8,7 +8,7 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 finish() { echo; read -r -p "按回车关闭窗口" _; exit "${1:-0}"; }
 echo "== 九坤练习赛 一键自动搜索 =="
 
-git pull --ff-only -q 2>/dev/null && echo "✓ 仓库已更新到最新" || echo "（跳过 git pull）"
+GIT_TERMINAL_PROMPT=0 git pull --ff-only -q 2>/dev/null && echo "✓ 仓库已更新到最新" || echo "（跳过 git pull）"
 
 # 1) Python ≥ 3.11 的虚拟环境
 ok311() { "$1" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; }
