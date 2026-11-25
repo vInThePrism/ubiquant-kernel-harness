@@ -253,9 +253,7 @@ class Runner:
                 continue
             spent = used(self.contest, slug) - start
             del self.procs[slug]
-            if self.reached(slug):
-                self.done[slug] = "达到 1.5 倍封顶"
-            elif spent == 0:
+            if spent == 0:  # 排名计分：达到 1.5 倍也继续往更快搜，直到名额用完
                 self.idle_launches[slug] += 1
                 if self.idle_launches[slug] >= 3:
                     self.done[slug] = f"连续 3 次没交出东西，需要人看 logs/auto-{slug}.log"

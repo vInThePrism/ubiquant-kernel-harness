@@ -10,8 +10,7 @@
 seed   = ["{python}", "-m", "harness.loop.init_problem", "{url}", "--agent", "{agent}", "--lang", "{lang}", "--skip-fetch",
           "--scout-agent", "{teacher}"]
 search = ["{python}", "-m", "harness.loop", "--problem", "{slug}", "--agent", "{agents}", "--lang", "{lang}",
-          "--rounds", "{rounds}", "--max-submissions", "{allowance}", "?--target-us={target_us}",
-          # 实现层的全部能力：自进化规则（自动装为 warning）、ForgeKernel teacher + 自动蒸馏、反思用设计 agent
-          "--evolve", "--evolve-accept", "warning", "--auto-distill",
-          "--teacher-agent", "{teacher}", "--reflect-agent", "{teacher}"]
+          "--rounds", "{rounds}", "--max-submissions", "{allowance}",
+          # 2026-11-25 精简：teacher/蒸馏/自进化在无 GPU 的平台轨上只烧 token 不出结果，默认关闭；反思仍开
+          "--reflect-agent", "{teacher}"]
 lint   = ["{python}", "-m", "harness.lint", "--lang", "{lang}", "{file}"]

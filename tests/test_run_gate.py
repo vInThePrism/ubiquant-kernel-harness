@@ -61,3 +61,16 @@ def test_run_infrastructure_error_pauses_without_repair(tmp_path, monkeypatch):
     cfg, calls = setup(tmp_path, monkeypatch, [{"status": "HARNESS_ERROR", "error": "timeout"}])
     rec = driver.one_round(cfg, "fake", driver.State(best_total_us=100.0), margin=.01, plateau_n=3, timeout_s=30)
     assert rec["status"] == "HARNESS_ERROR" and calls["repair"] == 0 and calls["submit"] == 0
+
+
+def test_fix_mode_and_empty_wins_traps(tmp_path):
+    cfg = driver.ProblemCfg("p", "c", "cuda", "problems/p/solution/solution.cu", 100)
+    st = driver.State(best_total_us=None)
+    st.recent = [{"status": "WRONG_ANSWER", "decision": "invalid", "reason": "Max difference 1.6"}]
+    assert "修正正确性" in driver.fix_mode_block(cfg, st) and "1.6" in driver.fix_mode_block(cfg, st)
+    st.best_total_us, st.recent = 10.0, [{"status": "ACCEPTED", "decision": "keep"}]
+    assert driver.fix_mode_block(cfg, st) == ""
+    wt = tmp_path / "wins_traps.md"
+    wt.write_text("")
+    driver.update_wins_traps(wt, "lose", {"conclusion_if_loss": "x"}, None)
+    assert "## traps" in wt.read_text() and "- [lose]" in wt.read_text()

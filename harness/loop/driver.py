@@ -47,6 +47,7 @@ class ProblemCfg:
     sanitizers: tuple[str, ...] = ()
     profile_memory: bool = False
     evolve_agent: str | None = None   # draft a verifier rule from each novel failure (harness.evolve)
+    require_schedule: bool = False    # @schedule 声明可选（只在写 warp 分工流水线时有用）
     evolve_accept: str = "none"       # none | warning | error：通过门禁的规则是否自动安装（无人值守）
     context_window: int = 200_000     # W in KOPE's B_k = max(0, W - S - G - R)
     warm_cap: int = 3_000             # Q_w: graph-ranked same-operator experience (tokens)
@@ -132,7 +133,9 @@ def render_reflect_prompt(cfg: ProblemCfg, n_rounds: int, digest_text: str, prof
 
 
 def update_wins_traps(path: Path, decision: str, report: dict, total_us: float | None) -> None:
-    text = path.read_text() if path.exists() else "# wins & traps（驱动维护，agent 只读）\n\n## wins\n\n## traps\n"
+    text = path.read_text() if path.exists() else ""
+    if "## traps" not in text:  # 种子 agent 可能写了空文件或别的格式（2026-11-25 每轮都在这里崩）
+        text = "## wins\n" + "\n".join(l for l in text.splitlines() if l.startswith("- ")) + "\n\n## traps\n"
     wins_part, traps_part = text.split("## traps", 1)
     wins = [l for l in wins_part.splitlines() if l.startswith("- ")]
     traps = [l for l in traps_part.splitlines() if l.startswith("- ")]
@@ -549,7 +552,7 @@ def current_session(rounds):
 def lower_candidate(cfg: ProblemCfg, candidate: Path):
     """校验 @schedule、重建 @parameters，并做可选的标量/浮点等价检查；原地写回。"""
     original = candidate.read_text()
-    lowered, schedule = lower(original, cfg.lang, required=True)
+    lowered, schedule = lower(original, cfg.lang, required=cfg.require_schedule)
     ref = cfg.dir / "scalar.ref"
     if ref.is_file():
         from harness.map_ir import verify
@@ -636,6 +639,23 @@ def platform_run_gate(cfg: ProblemCfg, agent: str, candidate: Path, timeout_s: i
     return {"fail": True, "status": status, "reason": f"platform Run: {why}"[:4000]}
 
 
+WRONG = {"WRONG_ANSWER", "COMPILE_ERROR", "RUNTIME_ERROR", "TIME_LIMIT_EXCEEDED", "MEMORY_LIMIT_EXCEEDED", "ERROR"}
+
+
+def fix_mode_block(cfg: ProblemCfg, st: State) -> str:
+    """还没有任何正确的成绩、或最近一次正式评测算错：这一轮只修正确性，不做性能。"""
+    last = next((r for r in reversed(st.recent) if r.get("status")), None)
+    if st.best_total_us is not None and not (last and str(last.get("status")) in WRONG and last.get("decision") != "keep"):
+        return ""
+    why = (last or {}).get("reason") or (last or {}).get("status") or "尚无正确的正式成绩"
+    return (f"## 本轮任务：修正正确性（优先于一切性能改动）\n"
+            f"{'当前解' if st.best_total_us is None else '最近一个候选'}在平台正式测试上没通过（sample 能过不代表全部测试能过）。平台反馈：\n"
+            f"```\n{str(why)[-2500:]}\n```\n"
+            f"逐行对照 vendor/refs/tensara__problems/problems/{cfg.slug}/def.py 的 reference_solution 和 generate_test_cases"
+            f"里的每一组参数，找出语义差异（边界、padding、dilation、步长、索引顺序、数据类型、容差），修好后再考虑速度。"
+            f"round_report 的 change_class 写 other，hypothesis 写清修了什么。\n\n")
+
+
 def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_n: int,
               timeout_s: int, eval_mode: str = "platform", branch_every: int = 3, proposal=None) -> dict:
     sol = REPO / cfg.solution
@@ -645,6 +665,7 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
     ts = str(time.time_ns())
     prompt = render_prompt(cfg, st, plateau_n, make_digest(st.recent),
                            _read(cfg.dir / "scratch" / "profile_best.txt"))
+    prompt = fix_mode_block(cfg, st) + prompt
     archive = REPO / "archive/candidates" / cfg.slug
     archive.mkdir(parents=True, exist_ok=True)
     candidate = archive / (ts + sol.suffix)

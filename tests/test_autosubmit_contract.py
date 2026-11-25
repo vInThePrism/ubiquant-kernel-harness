@@ -19,14 +19,15 @@ def test_stable_layer_never_imports_implementation():
             assert not any(n == "harness" or n.startswith("harness.") for n in names), f
 
 
-def test_hooks_render_and_drop_empty_optional():
+def test_hooks_render_and_drop_empty_optional(tmp_path, monkeypatch):
     cmd = hooks.command("search", contest="c", slug="s", agents="codex", agent="codex", teacher="claude",
                         lang="cuda", rounds=5, allowance=7, target_us=None)
     assert cmd[:3] == [sys.executable, "-m", "harness.loop"] and "7" in cmd
-    assert not any(a.startswith("--target-us") for a in cmd)
-    cmd = hooks.command("search", contest="c", slug="s", agents="codex", agent="codex", teacher="claude",
-                        lang="cuda", rounds=5, allowance=7, target_us="12.5")
-    assert "--target-us=12.5" in cmd
+    assert not any(a.startswith("--target-us") for a in cmd)  # 排名计分：不设封顶停止
+    hk = tmp_path / "hooks.toml"
+    hk.write_text('x = ["a", "?--t={target_us}"]')
+    monkeypatch.setattr(hooks, "HOOKS", hk)
+    assert hooks.command("x", target_us=None) == ["a"] and hooks.command("x", target_us="12.5") == ["a", "--t=12.5"]
 
 
 def _help(module):
@@ -79,3 +80,19 @@ def test_submit_cli_refuses_over_budget_without_browser(tmp_path):
                        cwd=ROOT, capture_output=True, text=True, env=env)
     assert p.returncode == 1 and json.loads(p.stdout.splitlines()[-1])["status"] == "BUDGET_EXHAUSTED"
     assert len(log.read_text().splitlines()) == 1  # 被拒不记账
+
+
+def test_identical_source_is_never_submitted_twice(tmp_path):
+    log, lim, hk = tmp_path / "r.jsonl", tmp_path / "lim.json", tmp_path / "hooks.toml"
+    src = tmp_path / "s.cu"
+    src.write_text('extern "C" void solution() {}\n')
+    import hashlib
+    sha = hashlib.sha256(src.read_text().encode()).hexdigest()[:16]
+    log.write_text(json.dumps({"cmd": "submit", "contest": "practice-x", "problem": "a", "status": "WRONG_ANSWER",
+                               "code_sha256": sha, "reason": "diff"}))
+    hk.write_text("")
+    env = dict(os.environ, AUTOSUBMIT_LIMITS=str(lim), AUTOSUBMIT_HOOKS=str(hk), IQUEST_LOCK_FILE=str(tmp_path / "lock"))
+    p = subprocess.run([sys.executable, "-m", "autosubmit", "submit", "--contest", "practice-x", "--problem", "a",
+                        "--lang", "cuda", "--file", str(src), "--log", str(log)], cwd=ROOT, capture_output=True, text=True, env=env)
+    out = json.loads(p.stdout.splitlines()[-1])
+    assert out["cached"] and out["status"] == "WRONG_ANSWER" and len(log.read_text().splitlines()) == 1

@@ -13,6 +13,8 @@ import shutil
 import subprocess
 import sys
 import tomllib
+
+from harness.loop.workspace import run_limited
 from pathlib import Path
 
 from autosubmit.cli import fetch_to_repo
@@ -22,9 +24,14 @@ from autosubmit.parsers import parse_problem_url
 REPO = Path(__file__).resolve().parents[2]
 
 SEED_PROMPT = """读 AGENTS.md、{d}/spec/problem.md（平台题目页的文本）、{d}/spec/{starter}（平台给的起始代码）和 {d}/refs.toml（已检出的开源强参考，文件在 vendor/refs/ 下）。**不要从零写**：以 role = "seed" 的参考为基础移植；如果 seed 和本题算法明显不是一回事（例如给图算法题配了 GEMM），忽略它，改用 oracle/related 参考的算法结构，参考都不适用时按题面实现成熟的标准 GPU 算法。
-**不要因为歧义而退出**：平台题面（spec/problem.md、starter）是唯一权威；与 tensara 的 def.py 或参考实现冲突时按平台题面实现，把冲突写进 notes.md 的「待人类确认」，然后继续把解写完。
+**语义以 tensara 的 def.py 为准**（vendor/refs/tensara__problems/problems/<题>/def.py：reference_solution 是平台的参考实现，generate_test_cases 是真实测试数据与参数，verify_result 是容差）。spec/problem.md 是从网页数学公式抽出来的文本，公式常常错乱，不要从它推断语义细节（2026-11-25 有 agent 从错乱公式推出“最后一个轴不做 dilation”，导致整题错答）。签名以 starter 为准。**不要因为歧义而退出**：冲突写进 notes.md 的「待人类确认」，然后继续把解写完。
 {refs}
 只做下面几件事，然后退出：
+0) 写 {d}/insights.md（第一性原理分析，后续每轮都按它选方向）：
+   - 每个测试用例：必须搬运的字节数（考虑步长/dilation 只读到的部分）、FLOPs、在 H20 上的下限（HBM ≈4.0 TB/s 实际可达约 3.5；FP32 CUDA core ≈44 TFLOPS；TF32 tensor ≈74；FP16/BF16 tensor ≈148，FP32 累加），判断访存受限还是计算受限；把下限加总和 T_std 对比。
+   - 精度：读 verify_result 的容差和 generate_test_cases 的输入分布，判断能否用更低精度（TF32/FP16/BF16 tensor core）计算而不越过容差，给出估算依据。
+   - 算法：有没有渐进复杂度更低或搬运更少的做法（例如稀疏数据先压缩、可分离的归约、跳过永远读不到的数据、多次运算合并）。
+   - 「下一步假设」：H1…H5，按预期总耗时收益从大到小排序，每条写清改什么、预期收益多少、风险（正确性/精度）。只列结构性大改动，不列 unroll/swizzle 这类微调。
 1) 写 {d}/notes.md：函数签名、数据类型与内存布局、算子的精确数学定义、所有测试 shape、基础分与标程耗时（若题面给出）、题面实现约束、待人类确认；再写「参考来源」一节：用了哪个仓库哪个文件（commit、许可证）、它和本题的差异、移植时改了什么。用自己的话写，不复制题面原文。spec 参考（tensara/problems 的 def.py）给出平台同源的签名、测试 shape 和参考实现，用来核对语义。
 2) 写 {solution}：把 seed 参考移植成自包含的 CUDA C++（只用 CUDA/标准库头文件，不能 include CUTLASS/CuTe/Thrust），保留它的核心结构（tile、warptiling、向量化访存、双缓冲等），签名与起始代码完全一致，不加 @schedule 段；先保证正确（边界、非整除尺寸、题面所有参数取值）。复制了参考代码就在文件头注释里保留原版权与许可声明。
 3) 若题面给出的基础分与 {d}/problem.toml 中的 base 不同，改正 base；若给出标程总耗时，加一行 t_std_ms（毫秒）。
@@ -108,7 +115,8 @@ def main(argv=None) -> int:
         tpl = tomllib.loads((REPO / "harness/loop/agents.toml").read_text())[args.agent]["cmd"]
         tmpl = REFRESH_PROMPT if (REPO / solution).exists() else SEED_PROMPT
         prompt = tmpl.format(d=d, starter=starter, solution=solution, lang=args.lang, refs=refs_summary(slug))
-        rc = subprocess.run([c.replace("{prompt}", prompt) for c in tpl], cwd=REPO).returncode
+        rc = run_limited([c.replace("{prompt}", prompt) for c in tpl], REPO, REPO / "logs" / f"seed-{slug}-{args.agent}.log",
+                         timeout=3600)
         if rc or not (REPO / solution).exists():
             print(f"agent 退出码 {rc}，或没有写出 {solution}", file=sys.stderr)
             return 1
@@ -142,7 +150,8 @@ def main(argv=None) -> int:
         fix = (f"读 AGENTS.md 和 {d}/notes.md。{solution} 没通过检查：\n```\n{why[-3500:]}\n```\n"
                f"只修这个问题，保持正确优先；签名与 {d}/spec/{starter} 一致。改完运行 "
                f"python -m harness.lint --lang {args.lang} {solution}，然后退出。")
-        subprocess.run([c.replace("{prompt}", fix) for c in tpl], cwd=REPO)
+        run_limited([c.replace("{prompt}", fix) for c in tpl], REPO, REPO / "logs" / f"seed-{slug}-{args.agent}-fix{attempt}.log",
+                    timeout=3600)
     print(f"\n先核对 {d}/notes.md 与 {d}/problem.toml，然后：\n"
           f"python -m harness.loop --problem {slug} --agent {args.agent} --rounds 1 --max-submissions 3",
           file=sys.stderr)

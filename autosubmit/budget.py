@@ -49,6 +49,15 @@ def write_limits(limits: dict, path: Path = LIMITS) -> None:
     os.replace(tmp, path)
 
 
+def prior_result(contest: str, problem: str, code_sha: str, log: Path = DEFAULT_LOG) -> dict | None:
+    """同一比赛同一题同一源码（sha 前缀）已有确定的评测结果则返回它；网页出错的不算。"""
+    for r in reversed(submit_rows(contest, log)):
+        if r.get("problem") == problem and r.get("code_sha256") == code_sha and \
+                r.get("status") not in ("HARNESS_ERROR", "LINT_ERROR", "BUDGET_EXHAUSTED", "CANCELLED", None):
+            return r
+    return None
+
+
 def refusal(contest: str, problem: str, log: Path = DEFAULT_LOG, path: Path = LIMITS) -> str | None:
     """返回拒绝原因；None 表示可以提交。调用方必须持有评测锁。"""
     lim = read_limits(path)

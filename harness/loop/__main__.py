@@ -157,7 +157,7 @@ for i in range(a.rounds):
         print(json.dumps({k: rec.get(k) for k in ("ts", "agent", "decision", "total_us", "backend", "points",
                                                    "from_insight", "predicted_total_us", "hypothesis")},
                          ensure_ascii=False), flush=True)
-        if rec.get("agent_rc") in (124, 126, 127) or rec.get("status") in ("CANCELLED", "HARNESS_ERROR", "DriverError", "BUDGET_EXHAUSTED"):
+        if rec.get("agent_rc") in (124, 126, 127, 77) or rec.get("status") in ("CANCELLED", "HARNESS_ERROR", "DriverError", "BUDGET_EXHAUSTED"):
             raise SystemExit(f"search paused: {rec.get('reason')}")
     if a.teacher_agent:
         from harness.forge import state as forge_state

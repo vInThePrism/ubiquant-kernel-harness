@@ -129,6 +129,10 @@ def main(argv=None) -> int:
               "lang": args.lang, "file": str(args.file), "note": args.note,
               "code_sha256": hashlib.sha256(code.encode()).hexdigest()[:16]}
     with eval_lock():  # 名额检查、提交、记账在同一把锁里，多个进程并发也不会超用
+        if args.cmd == "submit" and (prior := budget.prior_result(args.contest, args.problem, record["code_sha256"], args.log)):
+            # 同一份源码已经正式评测过：直接返回旧结果，不再花名额（2026-11-25 同一错误种子被交了 7 次）
+            print(json.dumps({**prior, "cached": True}, ensure_ascii=False))
+            return 0 if prior.get("status") == "ACCEPTED" else 1
         why = budget.refusal(args.contest, args.problem, args.log) if args.cmd == "submit" else None
         if why:
             print(json.dumps({"status": "BUDGET_EXHAUSTED", "reason": why}, ensure_ascii=False))
