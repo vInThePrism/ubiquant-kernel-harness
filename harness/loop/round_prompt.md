@@ -47,6 +47,7 @@ from_insight: <选用的假设编号，如 H1；未选则写 none 并说明原�
 predicted_total_us: <你预测的总时间（μs），只写数字>
 conclusion_if_win: <一句话>
 conclusion_if_loss: <一句话>
+milestone_decision: <仅里程碑模式：本轮实现的决策 id，如 D0.1；否则省略>
 ```
 然后退出。不要提交 git，不要调用平台；评测和保留/回滚由驱动决定。
 

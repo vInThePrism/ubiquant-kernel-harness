@@ -32,7 +32,7 @@ REPO = Path(__file__).resolve().parents[2]
 ROUNDS_LOG = REPO / "archive" / "rounds.jsonl"
 MAX_WINS, MAX_TRAPS = 16, 16
 REPORT_KEYS = {"target_case", "falsifier", "mechanism", "hypothesis", "change_class", "from_insight", "predicted_total_us",
-               "conclusion_if_win", "conclusion_if_loss"}
+               "conclusion_if_win", "conclusion_if_loss", "milestone_decision"}
 
 
 @dataclass
@@ -168,7 +168,13 @@ def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCf
     except (OSError, ValueError):
         sch = None
     tags = mechanisms(sch) if sch else set()
-    prompt += cross_run_context(cfg, seed or REPO / cfg.solution, tags, inputs_out := [], hot=prompt)
+    fs = forge_state()
+    milestone_block = fs.context(cfg.slug) if fs else None
+    if milestone_block:
+        prompt += "\n\n" + milestone_block
+        inputs.append(Path("problems") / cfg.slug / "milestone.md")
+    prompt += cross_run_context(cfg, seed or REPO / cfg.solution, tags, inputs_out := [], hot=prompt,
+                                query_extra=milestone_block or "")
     inputs.extend(inputs_out)
     fails = related(REPO, cfg.slug, tags)
     if fails:
@@ -200,7 +206,7 @@ def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCf
 
 
 def cross_run_context(cfg: ProblemCfg, parent: Path, tags: set, files: list, hot: str = "",
-                      target_case: str | None = None) -> str:
+                      target_case: str | None = None, query_extra: str = "") -> str:
     """Reference generation (ForgeKernel-style) + experience-graph retrieval (KOPE-style), with the
     concrete sources they cite added to the agent's workspace."""
     import re
@@ -229,10 +235,44 @@ def cross_run_context(cfg: ProblemCfg, parent: Path, tags: set, files: list, hot
         for rel in rep.get("cited", []):
             p = REPO / rel
             files.extend(q.relative_to(REPO) for q in (p.iterdir() if p.is_dir() else [p]) if q.is_file())
+        # cold tier, remaining capacity: ForgeKernel's mechanism KB (pointers, H100-certified)
+        try:
+            from harness.forge import kb as forge_kb
+        except ImportError:
+            forge_kb = None
+        room = cfg.cold_cap - rep.get("cold_tokens", 0)
+        if forge_kb and room > 80 and rep.get("feasible", True):
+            inc = None
+            try:
+                inc = build_graph(REPO, ROUNDS_LOG).incumbent(cfg.slug, hashlib.sha256(parent.read_bytes()).hexdigest())
+            except (OSError, ValueError):
+                pass
+            terms = forge_kb.query_terms(" ".join(tags), " ".join(inc.diagnosis) if inc else "", query_extra)
+            kb_text, kb_files = forge_kb.retrieve(terms, room)
+            if kb_text:
+                text += "\n\n" + kb_text
+                files.extend(Path(p) for p in kb_files)
     facts = REPO / "docs/knowledge/facts.json"
     if facts.is_file():
         files.append(facts.relative_to(REPO))
     return text
+
+
+def forge_state():
+    """harness.forge.state, or None when vendor/forgekernel is absent (milestone mode then stays off)."""
+    try:
+        from harness.forge import state
+        return state
+    except ImportError:
+        return None
+
+
+def m0_frozen_reason(cfg: ProblemCfg, schedule) -> str | None:
+    fs = forge_state()
+    try:
+        return fs.check_frozen(cfg.slug, schedule) if fs else None
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 def record_case(cfg: ProblemCfg, row: dict) -> None:
@@ -469,6 +509,11 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
     if proposal is None:
         branch = choose_parent(st.recent, incumbent, archive, sol.suffix, branch_every)
         seed = branch[1] if branch else sol
+        fs = forge_state()
+        mbranch = fs.load(cfg.slug).get("branch") if fs else None
+        if mbranch and (REPO / mbranch).is_file():   # ForgeKernel: the student keeps building on its milestone tree
+            branch, seed = None, REPO / mbranch
+            prompt += f"\n本轮从里程碑分支 {mbranch} 继续（正确但尚未快过当前最优），工作区解已载入该版本。\n"
         parent_sha = hashlib.sha256(seed.read_bytes()).hexdigest()
         if branch:
             row = branch[0]
@@ -482,6 +527,8 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
         ts, candidate, seed, rc, report = proposal
         parent_sha = hashlib.sha256(seed.read_bytes()).hexdigest()
     rec: dict[str, Any] = {"ts": ts, "slug": cfg.slug, "agent": agent, "agent_rc": rc, **report}
+    if report.get("milestone_decision"):
+        rec["decision_id"] = report["milestone_decision"]
 
     schedule = None
     schedule_error = None
@@ -510,6 +557,8 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
         if any(row.get("status") == "Schedule Error" and row.get("reason") == schedule_error for row in st.recent):
             from .reducer import archive as save_regression
             rec["regression"] = save_regression(REPO, cfg, candidate, schedule_error)
+    elif (frozen := m0_frozen_reason(cfg, schedule)):
+        rec.update(decision="invalid", status="M0 Frozen", reason=frozen)
     elif not valid_prediction(report.get("predicted_total_us")):
         rec.update(decision="invalid", reason="missing finite positive prediction")
     elif not candidate.exists() or rec["candidate_sha"] == incumbent:
@@ -546,6 +595,12 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
                 rec["feedback"] += "\nrule warnings (static, unproven): " + "; ".join(
                     f"{f['rule']} line {f['line']}: {f['message'][:160]}" for f in findings[:4])
 
+    fs = forge_state()
+    try:
+        if fs and (progress := fs.record(cfg.slug, rec, candidate, schedule)):
+            rec["milestone"] = progress
+    except (OSError, ValueError, KeyError) as exc:
+        rec["milestone"] = {"error": str(exc)}
     failure = record_failure(cfg, rec, candidate, seed, schedule)
     if failure:
         rec["failure"], rec["failure_novel"] = failure

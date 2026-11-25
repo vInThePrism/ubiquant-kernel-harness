@@ -30,6 +30,7 @@ ap.add_argument("--sanitize", action="append", choices=["racecheck", "synccheck"
 ap.add_argument("--evolve", action="store_true",
                 help="after a novel failure, an agent drafts a verifier rule; it is gated, then waits for `harness.evolve accept`")
 ap.add_argument("--evolve-agent", help="agent for rule proposals (default: first --agent)")
+ap.add_argument("--teacher-agent", help="ForgeKernel arch agent: diagnose + patch the milestone at a plateau or an exhausted decision graph")
 ap.add_argument("--warm-cap", type=int, default=3000, help="KOPE Q_w: tokens of same-problem experience per prompt (0 = off)")
 ap.add_argument("--cold-cap", type=int, default=1200, help="KOPE Q_c: tokens of cross-problem transfer per prompt")
 ap.add_argument("--context-window", type=int, default=200_000, help="KOPE W: the coding agent's context window")
@@ -127,3 +128,11 @@ for i in range(a.rounds):
                          ensure_ascii=False), flush=True)
         if rec.get("agent_rc") in (124, 126, 127) or rec.get("status") in ("CANCELLED", "HARNESS_ERROR", "DriverError"):
             raise SystemExit(f"search paused: {rec.get('reason')}")
+    if a.teacher_agent:
+        from harness.forge import state as forge_state
+        why = forge_state.needs_teacher(cfg.slug, no_gain_rounds=st.no_gain_rounds, plateau=a.plateau, best_us=st.best_total_us)
+        if why:
+            from harness.forge.teacher import diagnose_and_patch
+            out = diagnose_and_patch(cfg, a.teacher_agent, best_us=st.best_total_us, timeout_s=a.timeout, reason=why)
+            print(json.dumps({"teacher": why, **{k: out.get(k) for k in ("ok", "patched", "changed", "invalidated", "m0_reopened")}},
+                             ensure_ascii=False), flush=True)

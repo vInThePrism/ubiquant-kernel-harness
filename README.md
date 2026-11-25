@@ -109,6 +109,7 @@ python -m harness.local check --problem gemm-relu --file problems/gemm-relu/solu
 | 讲义 | 可执行入口 | 反馈与覆盖 |
 |---|---|---|
 | 11–15、20–23 | `harness.schedule` | 题目参考与规格由驱动取哈希。候选声明算法数据流、tile、CTA、warp roles 和共享 buffer。检查定义先于使用、角色分配、读前就绪和覆盖前释放。生成 CUDA/CuTe 常量。 |
+| 16 | `harness.forge` + `vendor/forgekernel` | ForgeKernel 的强参考工作流：teacher 从参考 kernel 蒸馏里程碑（上游 prompt 与校验器原样复用），学生一次实现一行决策，M0 过 Gate 后冻结，平台期由 teacher 诊断并修订。附带 ForgeKernel 的 H100 CuTe DSL kernel 与 sm90 硬件知识库。见 `docs/FORGE.md`。 |
 | 16 | `harness.promote` + `harness.experience` + `harness.probe` | 保留的候选超过噪声下限后成为下一代参考，记录分 shape 实测的架构决策及适用条件。经验图跨题目、比赛和运行，保留血缘、分支和条件结果，在 token 预算内检索并附上源码。平台探针把编译和硬件事实认证进 `docs/knowledge/facts.json`。见 `docs/CROSS_RUN.md`。 |
 | 15 | `harness.evolve` + `harness.rules` | 失败时原样保存 kernel、父代和 diff。agent 据此起草验证规则，gate 在子进程里要求它抓住失败且不误报任何已知正确 kernel，人工 accept 后 fixture 变成回归测试。见 `docs/SELF_EVOLUTION.md`。 |
 | 13 | `harness.pipeline`（schedule v2） | 声明 warp/warpgroup 角色、寄存器重分配、N-stage pipeline 和具名 barrier。生成 full/empty mbarrier 协议、stage/phase 推导、TMA/cp.async 填充 helper、setmaxnreg 与 bar.sync 宏，并要求源码只用这些 helper。检查寄存器、smem 预算，按 Little 定律给出 stage 建议。协议由测试中的显式状态模型穷举验证。见 `docs/SCHEDULE_V2.md`。 |

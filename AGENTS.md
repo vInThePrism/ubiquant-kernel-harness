@@ -29,6 +29,7 @@
 | `python -m harness.evolve show ID` | 查看一个保留下来的失败：原样 kernel、父代、diff、评测器原文 |
 | `python -m harness.experience retrieve --problem SLUG` | 经验图检索：当前父代的血缘、试过未保留的分支、分 shape 的条件经验、失败、跨题迁移（驱动每轮已自动附在 prompt 里） |
 | `python -m harness.probe run --contest C --problem SLUG` | （人在本机运行）一次 Run 探测平台编译产物是否含 sm_90a 特性，结果写入 `docs/knowledge/facts.json` |
+| `python -m harness.forge status --problem SLUG` | 里程碑进度：下一行决策、各阶段 Gate、M0 是否冻结（见 docs/FORGE.md） |
 | `harness/runlab/cuda_lab.cu` | Run 实验室模板：一次 Run 在真 H20 上测多个变体（主办方许可待确认，搜索循环不执行） |
 
 ## 怎么想（第一性原理）
@@ -37,6 +38,7 @@
 3. 能借鉴成熟实现的结构（DeepGEMM、FlashAttention-3、CUTLASS 的 Hopper 设计思路）就借鉴，但代码必须自包含。
 4. 改动优先级：算法/精度方案 > 数据搬运（TMA、向量化、复用）> tensor core 路径（wgmma）> 流水线深度/tile > 启动参数。
 5. prompt 里的「参考代际」是必须超越的版本，列出历代已验证的架构决策和适用条件（helped/hurt 的 shape）；这些决策可以推翻。「经验图检索」是实测记录，读源码和分 shape 结果再判断。`docs/knowledge/facts.json` 里 certified 的条目是平台探针实测的事实。
-6. 写 warp 分工流水线时用 schedule v2（`docs/SCHEDULE_V2.md`）：声明角色、stage 和 buffer，同步协议由工具生成；不要手写 mbarrier / phase 位。
+6. prompt 出现「里程碑模式」时（ForgeKernel 架构优先课程，docs/FORGE.md）：本轮只实现给出的那一行决策，round_report 写 `milestone_decision:`；里程碑给的是决策和参数，硬件接口的写法查 `vendor/forgekernel/hw_kb/cutedsl/sm90/`。M0 冻结后不要改架构，需要改时在 conclusion_if_loss 写明理由，由 teacher 修订。
+7. 写 warp 分工流水线时用 schedule v2（`docs/SCHEDULE_V2.md`）：声明角色、stage 和 buffer，同步协议由工具生成；不要手写 mbarrier / phase 位。
 
 每轮的详细格式由驱动在指令里给出（模板：`harness/loop/round_prompt.md`）。整体设计见 `docs/ARCHITECTURE.md`、`docs/DUAL_TRACK.md`。
