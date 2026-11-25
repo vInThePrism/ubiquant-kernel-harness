@@ -30,6 +30,11 @@ ap.add_argument("--sanitize", action="append", choices=["racecheck", "synccheck"
 ap.add_argument("--evolve", action="store_true",
                 help="after a novel failure, an agent drafts a verifier rule; it is gated, then waits for `harness.evolve accept`")
 ap.add_argument("--evolve-agent", help="agent for rule proposals (default: first --agent)")
+ap.add_argument("--evolve-accept", choices=["none", "warning", "error"], default="none",
+                help="无人值守时自动安装通过门禁的规则（warning=只提示不拦截）；none=等人工 harness.evolve accept")
+ap.add_argument("--auto-distill", action="store_true",
+                help="有 --teacher-agent 且还没有里程碑时自动蒸馏：先用 problem.toml/oracles.toml 的参考，"
+                     "没有参考时在停滞后用本仓库最新参考代际")
 ap.add_argument("--teacher-agent", help="ForgeKernel arch agent: diagnose + patch the milestone at a plateau or an exhausted decision graph")
 ap.add_argument("--warm-cap", type=int, default=3000, help="KOPE Q_w: tokens of same-problem experience per prompt (0 = off)")
 ap.add_argument("--cold-cap", type=int, default=1200, help="KOPE Q_c: tokens of cross-problem transfer per prompt")
@@ -95,6 +100,19 @@ if a.calibration:
 agents = a.agent.split(",")
 if a.evolve:
     cfg.evolve_agent = a.evolve_agent or agents[0]
+    cfg.evolve_accept = a.evolve_accept
+
+
+def maybe_distill():
+    if not (a.teacher_agent and a.auto_distill):
+        return
+    from .distill_auto import maybe_distill as run
+    out = run(cfg, a.teacher_agent, st, a.plateau, a.timeout)
+    if out:
+        print(json.dumps({"distill": out}, ensure_ascii=False), flush=True)
+
+
+maybe_distill()
 cfg.warm_cap, cfg.cold_cap, cfg.context_window = a.warm_cap, a.cold_cap, a.context_window
 ragent = a.reflect_agent or agents[0]
 for i in range(a.rounds):
@@ -109,6 +127,7 @@ for i in range(a.rounds):
         if a.roofline_target <= efficiency <= 1:
             print(json.dumps({"stop": "calibrated roofline plateau", "efficiency": efficiency}), flush=True)
             break
+    maybe_distill()
     due = (a.reflect_every and st.n_rounds > 0 and st.n_rounds % a.reflect_every == 0) or (st.no_gain_rounds > 0 and st.no_gain_rounds % a.plateau == 0)
     if due and st.n_rounds > 0:
         print(json.dumps({"reflect": reflect(cfg, ragent, st, a.timeout)}, ensure_ascii=False), flush=True)

@@ -24,6 +24,7 @@ SEED_PROMPT = """读 AGENTS.md、{d}/spec/problem.md（平台题目页的文本�
 1) 写 {d}/notes.md：函数签名、数据类型与内存布局、算子的精确数学定义、所有测试 shape、基础分与标程耗时（若题面给出）、题面实现约束、待人类确认。用自己的话写，不复制题面原文。
 2) 写 {solution}：正确优先的简单实现，签名与起始代码完全一致，不加 @schedule 段。
 3) 若题面给出的基础分与 {d}/problem.toml 中的 base 不同，改正 base；若给出标程总耗时，加一行 t_std_ms（毫秒）。
+4) 看 vendor/forgekernel/kernels/ 下有没有结构相近的高性能参考（如 GEMM 类题看 gemm/gemm_fp16、gemm/fp8_gemm，attention 类看 attention/）。有就在 {d}/problem.toml 加一行 oracle = ["相对仓库的路径", ...]，并在 notes.md 写明它和本题的差异；没有就不加。
 最后运行 python -m harness.lint --lang {lang} {solution}，error 必须清零。"""
 
 REFRESH_PROMPT = """{d} 下已有旧比赛留下的 notes.md 和 {solution}，但题面可能变了。读 AGENTS.md、{d}/spec/problem.md 和 {d}/spec/{starter}，只做下面几件事，然后退出：
@@ -31,6 +32,17 @@ REFRESH_PROMPT = """{d} 下已有旧比赛留下的 notes.md 和 {solution}，�
 2) 若 {solution} 的签名或语义与新起始代码不一致，改成正确优先的实现；一致则保留。
 3) 核对 {d}/problem.toml 的 base；若题面给出标程总耗时，加一行 t_std_ms（毫秒）。
 最后运行 python -m harness.lint --lang {lang} {solution}，error 必须清零。"""
+
+
+def _last_json(stdout: str) -> dict:
+    for line in reversed(stdout.splitlines()):
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            return obj
+    return {}
 
 
 def main(argv=None) -> int:
@@ -41,6 +53,8 @@ def main(argv=None) -> int:
     ap.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--refetch-only", action="store_true", help="只刷新 spec/，不调用 agent")
+    ap.add_argument("--run-retries", type=int, default=3,
+                    help="种子用平台 Run 验证（不占提交名额），失败交回 agent 修的次数；-1 = 不用 Run")
     ap.add_argument("--skip-fetch", action="store_true", help="spec/ 已抓好（一键模式先串行抓题，再并行写种子）")
     args = ap.parse_args(argv)
 
@@ -66,11 +80,11 @@ def main(argv=None) -> int:
         text = re.sub(r'(?m)^contest\s*=.*$', f'contest = "{contest}"', toml_path.read_text())
         text = re.sub(r'(?m)^t_std_ms\s*=.*\n?', "", text)
         toml_path.write_text(text)
+    starter = "starter" + (".cu" if args.lang == "cuda" else ".py")
     if args.refetch_only or ((REPO / solution).exists() and not refresh):
         print(f"保留已有解文件 {solution}", file=sys.stderr)
     else:
         tpl = tomllib.loads((REPO / "harness/loop/agents.toml").read_text())[args.agent]["cmd"]
-        starter = "starter" + (".cu" if args.lang == "cuda" else ".py")
         tmpl = REFRESH_PROMPT if (REPO / solution).exists() else SEED_PROMPT
         prompt = tmpl.format(d=d, starter=starter, solution=solution, lang=args.lang)
         rc = subprocess.run([c.replace("{prompt}", prompt) for c in tpl], cwd=REPO).returncode
@@ -78,11 +92,36 @@ def main(argv=None) -> int:
             print(f"agent 退出码 {rc}，或没有写出 {solution}", file=sys.stderr)
             return 1
 
-    lint = subprocess.run([sys.executable, "-m", "harness.lint", "--lang", args.lang, solution],
-                          cwd=REPO, capture_output=True, text=True)
-    print(lint.stdout.strip())
-    if lint.returncode:
-        return 1
+    tpl = tomllib.loads((REPO / "harness/loop/agents.toml").read_text())[args.agent]["cmd"]
+    for attempt in range(args.run_retries + 1):
+        lint = subprocess.run([sys.executable, "-m", "harness.lint", "--lang", args.lang, solution],
+                              cwd=REPO, capture_output=True, text=True)
+        print(lint.stdout.strip())
+        why = f"lint 未通过：{lint.stdout.strip()[-2000:]}" if lint.returncode else None
+        if not why and args.run_retries >= 0:
+            # 平台 Run 只跑 sample、不占提交名额：种子先在真 H20 上编译并验对
+            run = subprocess.run([sys.executable, "-m", "autosubmit", "run", "--contest", contest, "--problem", slug,
+                                  "--lang", args.lang, "--file", solution], cwd=REPO, capture_output=True, text=True)
+            res = _last_json(run.stdout)
+            status = str(res.get("status")).upper()
+            print(json.dumps({"seed_run": status, "attempt": attempt}), flush=True)
+            if status in ("PASSED", "ACCEPTED"):
+                break
+            if status in ("HARNESS_ERROR", "NONE", "CANCELLED"):
+                print(f"平台 Run 不可用：{res.get('error') or run.stderr[-500:]}", file=sys.stderr)
+                return 1
+            sections = res.get("sections") or {}
+            why = f"平台 Run 状态 {status}\n" + "\n".join(
+                f"[{k}]\n{v[-1500:]}" for k, v in sections.items() if v and k != "Input")
+        elif not why:
+            break
+        if attempt == args.run_retries:
+            print(why, file=sys.stderr)
+            return 1
+        fix = (f"读 AGENTS.md 和 {d}/notes.md。{solution} 没通过检查：\n```\n{why[-3500:]}\n```\n"
+               f"只修这个问题，保持正确优先；签名与 {d}/spec/{starter} 一致。改完运行 "
+               f"python -m harness.lint --lang {args.lang} {solution}，然后退出。")
+        subprocess.run([c.replace("{prompt}", fix) for c in tpl], cwd=REPO)
     print(f"\n先核对 {d}/notes.md 与 {d}/problem.toml，然后：\n"
           f"python -m harness.loop --problem {slug} --agent {args.agent} --rounds 1 --max-submissions 3",
           file=sys.stderr)

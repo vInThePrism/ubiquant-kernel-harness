@@ -20,12 +20,12 @@ def test_stable_layer_never_imports_implementation():
 
 
 def test_hooks_render_and_drop_empty_optional():
-    cmd = hooks.command("search", contest="c", slug="s", agents="codex", agent="codex", lang="cuda",
-                        rounds=5, allowance=7, target_us=None)
+    cmd = hooks.command("search", contest="c", slug="s", agents="codex", agent="codex", teacher="claude",
+                        lang="cuda", rounds=5, allowance=7, target_us=None)
     assert cmd[:3] == [sys.executable, "-m", "harness.loop"] and "7" in cmd
     assert not any(a.startswith("--target-us") for a in cmd)
-    cmd = hooks.command("search", contest="c", slug="s", agents="codex", agent="codex", lang="cuda",
-                        rounds=5, allowance=7, target_us="12.5")
+    cmd = hooks.command("search", contest="c", slug="s", agents="codex", agent="codex", teacher="claude",
+                        lang="cuda", rounds=5, allowance=7, target_us="12.5")
     assert "--target-us=12.5" in cmd
 
 
@@ -35,7 +35,8 @@ def _help(module):
 
 def test_implementation_still_accepts_hook_arguments():
     loop = _help("harness.loop")
-    for flag in ("--problem", "--agent", "--lang", "--rounds", "--max-submissions", "--target-us"):
+    for flag in ("--problem", "--agent", "--lang", "--rounds", "--max-submissions", "--target-us",
+                 "--evolve", "--evolve-accept", "--auto-distill", "--teacher-agent", "--reflect-agent"):
         assert flag in loop, flag
     seed = _help("harness.loop.init_problem")
     for flag in ("--agent", "--lang", "--skip-fetch"):

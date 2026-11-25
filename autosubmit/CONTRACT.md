@@ -18,8 +18,8 @@
 
 | hook | 输入 | 必须做到 |
 |---|---|---|
-| `seed` | `{url} {slug} {agent} {lang}`，题面已在 `spec/` | 写 `notes.md` 与解文件；退出码 0 时 `problem.toml` 的 `solution` 指向的文件存在且通过 lint。可补 `base`、`t_std_ms`（毫秒）。 |
-| `search` | `{slug} {agents} {lang} {rounds} {allowance} [{target_us}]` | 循环生成候选并**只经** `python -m autosubmit submit --contest C --problem S --lang L --file F` 提交；最多交 `{allowance}` 次；最好成绩 ≤ `{target_us}` 时退出。可随时退出，稳定层会重启。最终最好的解留在 `solution` 路径。 |
+| `seed` | `{url} {slug} {agent} {teacher} {lang}`，题面已在 `spec/` | 写 `notes.md` 与解文件；退出码 0 时 `problem.toml` 的 `solution` 指向的文件存在、通过 lint，且（当前实现）已用 `autosubmit run` 在平台 sample 上通过。可补 `base`、`t_std_ms`（毫秒）、`oracle`。 |
+| `search` | `{slug} {agents} {teacher} {lang} {rounds} {allowance} [{target_us}]` | 循环生成候选，可随意用 `python -m autosubmit run`（不占名额）验证，并**只经** `python -m autosubmit submit --contest C --problem S --lang L --file F` 提交；最多交 `{allowance}` 次；最好成绩 ≤ `{target_us}` 时退出。可随时退出，稳定层会重启。最终最好的解留在 `solution` 路径。 |
 | `lint` | `{lang} {file}` | 平台等价静态检查，违规时退出码非 0。 |
 
 实现层整个重写（换 agent 框架、换语言、换搜索算法）都可以，只要这三条命令的语义不变。命令行改了就改 `hooks.toml`。

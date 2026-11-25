@@ -59,6 +59,11 @@ def pick_agents(choice: str) -> str:
     return have[0]  # 默认 codex 跑搜索，省 Claude 额度；两个都想用：--agent codex,claude
 
 
+def teacher(agents: list[str]) -> str:
+    """设计类工作（teacher、反思）优先用 claude；没装就用搜索 agent。"""
+    return "claude" if shutil.which("claude") else agents[0]
+
+
 # ---------- 名额与成绩（都从平台日志算，重启不丢） ----------
 
 def platform_rows(contest: str) -> list[dict]:
@@ -132,9 +137,11 @@ def seed_all(contest: str, slugs: list[str], agents: list[str], lang: str) -> li
         url = f"https://competition.iquestlab.com/contests/{contest}/problems/{slug}"
         for agent in agents + [a for a in ("codex", "claude") if a not in agents and shutil.which(a)]:
             log = LOGS / f"auto-seed-{slug}-{agent}.log"
-            cmd = hooks.command("seed", url=url, contest=contest, slug=slug, agent=agent, lang=lang)
+            cmd = hooks.command("seed", url=url, contest=contest, slug=slug, agent=agent, teacher=teacher(agents),
+                                lang=lang)
+            env = dict(os.environ, IQUEST_HEADLESS=os.environ.get("IQUEST_HEADLESS", "1"))
             with log.open("w") as f:
-                rc = subprocess.run(cmd, cwd=REPO, stdout=f, stderr=subprocess.STDOUT).returncode
+                rc = subprocess.run(cmd, cwd=REPO, stdout=f, stderr=subprocess.STDOUT, env=env).returncode
             sol = problem_cfg(slug).get("solution")
             if rc == 0 and not (sol and (REPO / sol).exists()):
                 rc = 1  # 契约：seed 成功必须留下 problem.toml 指向的解文件
@@ -157,7 +164,10 @@ def seed_all(contest: str, slugs: list[str], agents: list[str], lang: str) -> li
 # ---------- 阶段 3：多题并行搜索 + 共享名额 ----------
 
 class Runner:
-    def __init__(self, contest, slugs, budget, agents, rounds, parallel, lang):
+    def __init__(self, contest, slugs, budget, agents, rounds, parallel, lang, per_problem=None):
+        self.per_problem = per_problem
+        if per_problem:  # 每题封顶 N 次：整场上限不超过 N × 题数
+            budget = min(budget, per_problem * len(slugs))
         self.contest, self.slugs, self.budget = contest, slugs, budget
         self.agents, self.rounds, self.parallel, self.lang = agents, rounds, parallel, lang
         self.procs: dict[str, tuple[subprocess.Popen, int, int]] = {}  # slug -> (proc, allowance, used_at_start)
@@ -186,7 +196,7 @@ class Runner:
         self.limits["per_problem"][slug] = start + allowance  # 稳定层硬上限：实现层多交也会被拒
         quota.write_limits(self.limits)
         cmd = hooks.command("search", contest=self.contest, slug=slug, agents=",".join(self.agents),
-                            agent=self.agents[0], lang=self.lang, rounds=self.rounds, allowance=allowance,
+                            agent=self.agents[0], teacher=teacher(self.agents), lang=self.lang, rounds=self.rounds, allowance=allowance,
                             target_us=f"{t:.3f}" if t else None)
         log = (LOGS / f"auto-{slug}.log").open("a")
         env = dict(os.environ, IQUEST_HEADLESS=os.environ.get("IQUEST_HEADLESS", "1"), PYTHONUNBUFFERED="1")
@@ -272,9 +282,16 @@ class Runner:
                 break
             # 已用名额少的题先跑
             waiting.sort(key=lambda s: used(self.contest, s))
+            if self.per_problem:
+                for slug in list(waiting):
+                    if used(self.contest, slug) >= self.per_problem:
+                        self.done[slug] = f"每题 {self.per_problem} 次已用完"
+                        waiting.remove(slug)
             while waiting and len(self.procs) < self.parallel and avail > 0:
                 slug = waiting.pop(0)
                 share = max(1, avail // (len(waiting) + 1))
+                if self.per_problem:
+                    share = min(share, self.per_problem - used(self.contest, slug))
                 self.launch(slug, min(share, avail))
                 avail = self.available()
             time.sleep(10)
@@ -294,6 +311,7 @@ def main(argv=None) -> int:
     ap.add_argument("--budget", type=int, default=100, help="整场共用的提交次数上限（含已用的）")
     ap.add_argument("--agent", default="auto", help="codex / claude / codex,claude（轮流）；auto=装了哪个用哪个，优先 codex")
     ap.add_argument("--lang", choices=["cuda", "cute"], default="cuda")
+    ap.add_argument("--per-problem", type=int, default=None, help="每道题最多提交几次（如 10）；不设则按 --budget 平均分")
     ap.add_argument("--parallel", type=int, default=3, help="同时搜索几道题（平台评测本身仍串行）")
     ap.add_argument("--rounds", type=int, default=500)
     ap.add_argument("--only", nargs="*", help="只做这些题（slug）")
@@ -311,7 +329,7 @@ def main(argv=None) -> int:
     slugs = seed_all(contest, slugs, agents, a.lang)
     if not slugs:
         return 1
-    runner = Runner(contest, slugs, a.budget, agents, a.rounds, a.parallel, a.lang)
+    runner = Runner(contest, slugs, a.budget, agents, a.rounds, a.parallel, a.lang, a.per_problem)
     try:
         runner.run()
     except KeyboardInterrupt:

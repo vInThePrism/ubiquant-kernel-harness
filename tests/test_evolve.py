@@ -193,6 +193,7 @@ def driver_round(tmp_path, monkeypatch, source, result):
         return 0
     monkeypatch.setattr(driver, "run_agent", agent)
     monkeypatch.setattr(driver, "evaluate", result)
+    monkeypatch.setattr(driver, "platform_eval", lambda *a: {"status": "PASSED"})  # 平台 Run 关卡
     monkeypatch.setattr(driver, "archive_feedback", lambda *a: ("archive/evidence/x.json", "fb"))
     return driver.one_round(cfg, "fake", driver.State(), margin=.01, plateau_n=3, timeout_s=30)
 

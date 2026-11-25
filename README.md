@@ -7,18 +7,24 @@
 
 ## 最快开始：双击 `开始比赛.command`
 
-在 Finder 里双击仓库根目录的 **`开始比赛.command`**，弹框里填比赛网址（或其中任意一道题的网址），然后就不用管了：
+在 Finder 里双击仓库根目录的 **`开始比赛.command`**，弹框里填比赛网址（或其中任意一道题的网址），然后就不用管了。可选参数写在仓库根目录的 `.auto_args`，例如每题 10 次：`--per-problem 10`。
 
-1. 自动准备 Python 环境和浏览器；检查平台登录（没登录会弹窗口，你用 GitHub 登录完它自动继续）。
-2. 找出本场全部题目，抓题面；agent 并行为每题写笔记和正确优先的种子解。
-3. 每题一个搜索驱动并行跑：agent 写候选 → lint → 平台提交 → 保留/回滚，评测经全局锁串行。
-4. 全场共用 100 次提交（`--budget`），按未完成题平均分配；某题到 1.5 倍封顶（`t_std/1.5`）或卡住就把名额让给别的题；连续 3 次网页出错自动停，避免浪费。
-5. 进度在终端里滚动；`archive/auto_status.md` 是汇总表；刷新最好成绩弹 macOS 通知。
+**每道题的流程**
+
+1. 抓题面 → agent 写 `notes.md` 和正确优先的种子解 → **平台 Run 验证**（只跑 sample，不占提交名额），没过就把编译报错 / sample 差异交回 agent 修，最多 3 次。
+2. 搜索循环，每轮：
+   - 编码 agent（默认 codex）按 `insights.md` 的假设改一处 → schedule/lint/规则检查；
+   - **平台 Run 关卡**：编译失败或 sample 算错，把平台报错交回 agent 修（最多 3 次），一直不过就记为失败、**不提交**；
+   - 过了 Run 才 **Submit**（占名额），拿到逐用例耗时；看起来变快 8% 以上再交一次确认（平台噪声约 ±8%），更快就保留并 git commit，否则回滚。
+3. 每 4 轮或停滞时，反思 agent（装了 claude 就用 claude）重写 `insights.md`；
+   有参考 kernel 时 ForgeKernel teacher 自动蒸馏里程碑，停滞时诊断并修订；新出现的失败由自进化生成检查规则，通过门禁后自动装为 warning。
+4. 名额：整场 `--budget`（默认 100）、每题 `--per-problem`，由冻结的提交层在评测锁里强制；到 1.5 倍封顶（`t_std/1.5`）就停，把名额让给其他题；连续 3 次网页出错自动停。
+
+**轮数与名额的关系**：Run 不占名额，所以编译错误、sample 错误、反思、蒸馏都不花提交次数；只有过了 Run 的候选才花 1 次（暂时领先时 2 次）。每题 10 次大约能正式测 5–9 个候选，中间的修错轮数不限。
+
+进度在终端滚动；`archive/auto_status.md` 是汇总表；刷新最好成绩弹 macOS 通知。关掉窗口即停，再双击接着跑（不重测已有成绩）。
 
 **两层分离**：`autosubmit/`（提交、名额硬上限、调度）是冻结的稳定层；`harness/` 等实现层随便迭代，只要满足 `autosubmit/hooks.toml` 的三条命令契约（[CONTRACT.md](autosubmit/CONTRACT.md)，`tests/test_autosubmit_contract.py` 守护）。启动脚本不会自动 `git pull`。
-
-关掉窗口即停；再双击接着跑（已用名额、已有成绩都从 `archive/platform_results.jsonl` 恢复，不重测）。
-默认用 `codex` 跑搜索（没装就用 `claude`）。想改参数就在仓库根目录建 `.auto_args`，例如 `--agent codex,claude --budget 100 --parallel 3`。
 
 ## 它是什么
 

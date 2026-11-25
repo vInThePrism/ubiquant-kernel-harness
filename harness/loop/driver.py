@@ -43,9 +43,11 @@ class ProblemCfg:
     solution: str      # 相对仓库路径
     base: float
     t_std_ms: float | None = None
+    oracle: list | None = None        # ForgeKernel 参考 kernel 路径（seed 时由 agent 按题面挑选，可空）
     sanitizers: tuple[str, ...] = ()
     profile_memory: bool = False
     evolve_agent: str | None = None   # draft a verifier rule from each novel failure (harness.evolve)
+    evolve_accept: str = "none"       # none | warning | error：通过门禁的规则是否自动安装（无人值守）
     context_window: int = 200_000     # W in KOPE's B_k = max(0, W - S - G - R)
     warm_cap: int = 3_000             # Q_w: graph-ranked same-operator experience (tokens)
     cold_cap: int = 1_200             # Q_c: cross-operator transfer (tokens)
@@ -68,6 +70,7 @@ class State:
     n_rounds: int = 0
     best_local_us: float | None = None
     submissions_left: int | None = None
+    run_passed: set = field(default_factory=set)   # 已通过平台 Run（sample）的源码 sha，不重复 Run
     scope: str = ""
     recent: list[dict] = field(default_factory=list)
 
@@ -457,7 +460,15 @@ def baseline(cfg: ProblemCfg, mode: str, st: State) -> None:
     if mode == "platform" and reuse_platform_baseline(cfg, st, sha, schedule):
         return
     initial = State(submissions_left=st.submissions_left)
-    res = evaluate(cfg, sol, mode, initial, 0, observations)
+    run = platform_eval(cfg, sol, "run") if mode != "local" else {"status": "PASSED"}
+    run_status = normalize_run_status(run.get("status"))
+    if run_status in RUN_INFRA:
+        raise SystemExit(f"baseline platform Run unavailable: {run_reason(run)}")
+    if run_status in RUN_OK:
+        st.run_passed.add(sha)
+        res = evaluate(cfg, sol, mode, initial, 0, observations)
+    else:  # 种子在 sample 上就没过：不花提交名额，直接让编码轮修
+        res = {"status": run_status, "reason": f"platform Run: {run_reason(run)}"}
     st.submissions_left = initial.submissions_left
     env = next((o["result"].get("environment") for o in observations if o["worker"] == "local"), None)
     st.scope = measurement_scope(cfg, mode, REPO, env)
@@ -465,7 +476,7 @@ def baseline(cfg: ProblemCfg, mode: str, st: State) -> None:
     st.n_rounds = sum(r.get("change_class") != "baseline" for r in st.recent)
     st.no_gain_rounds = 0
     if decide(res, None, 0) == "invalid":
-        if str(res.get("status")).upper().replace(" ", "_") not in {"WRONG_ANSWER", "COMPILE_ERROR", "SYNCHRONIZATION_ERROR"}:
+        if str(res.get("status")).upper().replace(" ", "_") not in {"WRONG_ANSWER", "COMPILE_ERROR", "SYNCHRONIZATION_ERROR", "RUNTIME_ERROR"}:
             raise SystemExit(f"baseline unavailable: {res}")
         st.best_total_us = st.best_local_us = st.best_points = None
     else:
@@ -516,6 +527,96 @@ def current_session(rounds):
     return rounds
 
 
+def lower_candidate(cfg: ProblemCfg, candidate: Path):
+    """校验 @schedule、重建 @parameters，并做可选的标量/浮点等价检查；原地写回。"""
+    original = candidate.read_text()
+    lowered, schedule = lower(original, cfg.lang, required=True)
+    ref = cfg.dir / "scalar.ref"
+    if ref.is_file():
+        from harness.map_ir import verify
+        lowered = verify(lowered, ref.read_text().strip())
+    if "// @fp32 " in lowered:
+        from harness.fpcheck import check as check_fp
+        lowered = check_fp(lowered, (cfg.dir / "epilogue.ref").read_text().strip())
+    if lowered != original:
+        candidate.write_text(lowered)
+    return schedule
+
+
+# ---------- 平台 Run 关卡：Run 只跑 sample、不占提交名额，先用它验证编译与正确性 ----------
+
+RUN_OK = {"PASSED", "ACCEPTED"}
+RUN_INFRA = {"HARNESS_ERROR", "DRIVERERROR", "CANCELLED", "NONE"}
+COMPILE_RETRIES = int(__import__("os").environ.get("HARNESS_RUN_RETRIES", "3"))
+REPAIR_PROMPT = """上一版候选 `{solution}` 在平台 Run（只跑 sample，不占提交名额）上没通过。平台返回：
+
+```
+{why}
+```
+
+只修这个问题：编译错误就按报错改；sample 结果不对就找出算错的地方。保持本轮原来的优化假设和 `@schedule` 声明不变（必须改时同步更新声明）。
+改完运行 `python -m harness.lint --lang {lang} {solution}`（error 清零）；能用就运行 `python -m harness.preflight --file {solution} --problem {slug}`（本机没有 nvcc 时会报 unavailable，可忽略）。然后退出。不要提交 git，不要调用平台。"""
+
+
+def run_reason(res: dict) -> str:
+    parts = [str(res.get("status"))]
+    sections = res.get("sections") or {}
+    for key in ("Standard error", "Diff", "Your output", "Expected output", "Standard output"):
+        if sections.get(key):
+            parts.append(f"[{key}]\n{sections[key][-1500:]}")
+    if res.get("reason"):
+        parts.append(str(res["reason"]))
+    return "\n".join(parts)[-4000:]
+
+
+def normalize_run_status(status) -> str:
+    s = str(status).upper().replace(" ", "_")
+    return "WRONG_ANSWER" if s == "FAILED" else s
+
+
+def platform_run_gate(cfg: ProblemCfg, agent: str, candidate: Path, timeout_s: int, st: State, rec: dict,
+                      retries: int = COMPILE_RETRIES) -> dict:
+    """提交前先 Run；失败就把平台报错交回 agent 修，最多 retries 次。返回 {"fail": bool, ...}。"""
+    checks, schedule = [], None
+    status, why = "NONE", ""
+    for attempt in range(retries + 1):
+        sha = hashlib.sha256(candidate.read_bytes()).hexdigest()
+        if sha in st.run_passed:
+            res = {"status": "PASSED"}
+        else:
+            res = platform_eval(cfg, candidate, "run")
+        status = normalize_run_status(res.get("status"))
+        checks.append({"attempt": attempt, "status": status})
+        if status in RUN_OK:
+            st.run_passed.add(sha)
+            rec.update(run_checks=checks, candidate_sha=sha)
+            return {"fail": False, "schedule": schedule}
+        why = run_reason(res)
+        checks[-1]["reason"] = why[:600]
+        if status in RUN_INFRA or attempt == retries:
+            break
+        prompt = REPAIR_PROMPT.format(solution=cfg.solution, why=why, lang=cfg.lang, slug=cfg.slug)
+        log = REPO / "logs" / f"{cfg.slug}-{rec['ts']}-{agent}-repair{attempt}.log"
+        rc = run_agent(agent, prompt, timeout_s, log, cfg, {cfg.solution, f"problems/{cfg.slug}/notes.md"},
+                       rounds=st.recent, seed=candidate, candidate=candidate)
+        if rc:
+            checks.append({"attempt": attempt, "status": f"repair agent rc={rc}"})
+            break
+        try:
+            schedule = lower_candidate(cfg, candidate)
+        except (OSError, ValueError, SyntaxError, RecursionError, UnicodeError) as exc:
+            status, why = "Schedule Error", str(exc)
+            break
+        lr = lint_file(cfg, candidate)
+        if not lr.get("ok"):
+            status, why = "LINT_ERROR", json.dumps(lr.get("violations"), ensure_ascii=False)[:2000]
+            break
+    rec.update(run_checks=checks, candidate_sha=hashlib.sha256(candidate.read_bytes()).hexdigest())
+    if status in RUN_INFRA:
+        status = "HARNESS_ERROR"  # 网页自动化问题：让循环暂停，由调度器重启，不消耗名额
+    return {"fail": True, "status": status, "reason": f"platform Run: {why}"[:4000]}
+
+
 def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_n: int,
               timeout_s: int, eval_mode: str = "platform", branch_every: int = 3, proposal=None) -> dict:
     sol = REPO / cfg.solution
@@ -556,19 +657,10 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
     schedule_error = None
     if not rc and candidate.exists():
         try:
-            original = candidate.read_text()
-            lowered, schedule = lower(original, cfg.lang, required=True)
-            ref = cfg.dir / "scalar.ref"
-            if ref.is_file():
-                from harness.map_ir import verify
-                lowered = verify(lowered, ref.read_text().strip())
-            if "// @fp32 " in lowered:
-                from harness.fpcheck import check as check_fp
-                lowered = check_fp(lowered, (cfg.dir / "epilogue.ref").read_text().strip())
-            if lowered != original:
-                candidate.write_text(lowered)
+            schedule = lower_candidate(cfg, candidate)
         except (OSError, ValueError, SyntaxError, RecursionError, UnicodeError) as exc:
             schedule_error = str(exc)
+    gate: dict = {}
     rec.update(mode=eval_mode, lang=cfg.lang, contest=cfg.contest, parent_sha=parent_sha,
                scope=st.scope, incumbent_sha=incumbent,
                candidate_sha=hashlib.sha256(candidate.read_bytes()).hexdigest() if candidate.exists() else parent_sha)
@@ -599,7 +691,10 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
         elif errors:
             rec.update(decision="invalid", status="Rule Error",
                        reason=f"{errors[0]['rule']}: line {errors[0]['line']}: {errors[0]['message']}")
+        elif eval_mode != "local" and (gate := platform_run_gate(cfg, agent, candidate, timeout_s, st, rec))["fail"]:
+            rec.update(decision="invalid", status=gate["status"], reason=gate["reason"])
         else:
+            schedule = gate.get("schedule") or schedule
             observations = []
             res = evaluate(cfg, candidate, eval_mode, st, margin, observations)
             parent = next((r for r in reversed(st.recent) if r.get("candidate_sha") == parent_sha), {})
@@ -633,6 +728,10 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
             state = propose_rule(REPO, failure_id, tpl, timeout_s,
                                  REPO / "logs" / f"evolve-{cfg.slug}-{rec['ts']}.log")
             rec["tool_proposal"] = {k: state.get(k) for k in ("state", "rule_id", "gate_error", "detail")}
+            if state.get("state") == "gated" and cfg.evolve_accept in ("warning", "error"):
+                from harness.evolve.propose import accept as accept_rule
+                done = accept_rule(REPO, failure_id, severity=cfg.evolve_accept)
+                rec["tool_proposal"]["auto_accept"] = {k: done.get(k) for k in ("state", "rule_id", "installed", "detail")}
 
     if rec["decision"] == "keep":
         from harness.promote import promote
