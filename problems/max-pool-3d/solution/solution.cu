@@ -1,0 +1,422 @@
+/*
+Adapted from pytorch/pytorch, commit 8d5a3010668c665b4f8cc44e07c5a777a0d9abc2
+aten/src/ATen/native/cuda/DilatedMaxPool3d.cu
+BSD-3-Clause; original project license follows.
+
+From PyTorch:
+
+Copyright (c) 2016-     Facebook, Inc            (Adam Paszke)
+Copyright (c) 2014-     Facebook, Inc            (Soumith Chintala)
+Copyright (c) 2011-2014 Idiap Research Institute (Ronan Collobert)
+Copyright (c) 2012-2014 Deepmind Technologies    (Koray Kavukcuoglu)
+Copyright (c) 2011-2012 NEC Laboratories America (Koray Kavukcuoglu)
+Copyright (c) 2011-2013 NYU                      (Clement Farabet)
+Copyright (c) 2006-2010 NEC Laboratories America (Ronan Collobert, Leon Bottou, Iain Melvin, Jason Weston)
+Copyright (c) 2006      Idiap Research Institute (Samy Bengio)
+Copyright (c) 2001-2004 Idiap Research Institute (Ronan Collobert, Samy Bengio, Johnny Mariethoz)
+
+From Caffe2:
+
+Copyright (c) 2016-present, Facebook Inc. All rights reserved.
+
+All contributions by Facebook:
+Copyright (c) 2016 Facebook Inc.
+
+All contributions by Google:
+Copyright (c) 2015 Google Inc.
+All rights reserved.
+
+All contributions by Yangqing Jia:
+Copyright (c) 2015 Yangqing Jia
+All rights reserved.
+
+All contributions by Kakao Brain:
+Copyright 2019-2020 Kakao Brain
+
+All contributions by Cruise LLC:
+Copyright (c) 2022 Cruise LLC.
+All rights reserved.
+
+All contributions by Tri Dao:
+Copyright (c) 2024 Tri Dao.
+All rights reserved.
+
+All contributions by Arm:
+Copyright (c) 2021, 2023-2025 Arm Limited and/or its affiliates
+
+All contributions from Caffe:
+Copyright(c) 2013, 2014, 2015, the respective contributors
+All rights reserved.
+
+All other contributions:
+Copyright(c) 2015, 2016 the respective contributors
+All rights reserved.
+
+Caffe2 uses a copyright model similar to Caffe: each contributor holds
+copyright over their contributions to Caffe2. The project versioning records
+all such contribution and copyright details. If a contributor wants to further
+mark their specific copyright on a particular contribution, they should
+indicate their copyright solely in the commit message of the change when it is
+committed.
+
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+3. Neither the names of Facebook, Deepmind Technologies, NYU, NEC Laboratories America
+   and IDIAP Research Institute nor the names of its contributors may be
+   used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+*/
+#include <cuda_runtime.h>
+
+namespace {
+// Only <cuda_runtime.h> is platform-verified; avoid <cstdint>/<math_constants.h>.
+using index_t = long long;
+
+__device__ __forceinline__ index_t clip_end(index_t end, index_t size) {
+    return end < size ? end : size;
+}
+
+// PyTorch's single-output forward kernel, specialized to contiguous HWD.
+// Threads advance along D; an entire warp writes consecutive outputs.
+__global__ void max_pool3d_single_out_frame(
+    const float* input, float* output,
+    index_t H, index_t W, index_t D,
+    index_t Ho, index_t Wo, index_t Do,
+    int kernel_size, int stride, int padding, int dilation) {
+    const index_t oColumn = index_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (oColumn >= Do) return;
+    // Flatten H/W rows so the launch does not depend on the grid.z limit.
+    for (index_t row = index_t(blockIdx.y) * blockDim.y + threadIdx.y;
+         row < Ho * Wo; row += index_t(gridDim.y) * blockDim.y) {
+        const index_t oFrame = row / Wo;
+        const index_t oRow = row % Wo;
+        index_t tStart = oFrame * stride - padding;
+        index_t hStart = oRow * stride - padding;
+        index_t wStart = oColumn * stride - padding;
+        const index_t tEnd = clip_end(tStart + index_t(kernel_size - 1) * dilation + 1, H);
+        const index_t hEnd = clip_end(hStart + index_t(kernel_size - 1) * dilation + 1, W);
+        // torch.nn.functional.max_pool3d (tensara def.py): dilation applies to all three axes.
+        const index_t wEnd = clip_end(wStart + index_t(kernel_size - 1) * dilation + 1, D);
+        // Clip the start without changing its dilation residue class.
+        if (tStart < 0) tStart += ((-tStart + dilation - 1) / dilation) * dilation;
+        if (hStart < 0) hStart += ((-hStart + dilation - 1) / dilation) * dilation;
+        if (wStart < 0) wStart += ((-wStart + dilation - 1) / dilation) * dilation;
+        float maximum = __int_as_float(0xff800000); // -inf
+        for (index_t t = tStart; t < tEnd; t += dilation) {
+            for (index_t h = hStart; h < hEnd; h += dilation) {
+                const index_t base = (t * W + h) * D;
+                for (index_t w = wStart; w < wEnd; w += dilation) {
+                    const float value = input[base + w];
+                    if ((maximum < value) || (value != value)) maximum = value;
+                }
+            }
+        }
+        output[row * Do + oColumn] = maximum;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// H-streaming separable pooling (single pass, each input plane read once per CTA).
+//
+// Compact grid: with g = gcd(stride, dilation), every sampled coordinate
+// x = o*stride - padding + k*dilation satisfies x = r (mod g), r = (-padding) mod g.
+// Writing x = r + g*c turns each axis into a pooling over c with stride S = stride/g,
+// dilation DL = dilation/g, padding Pc = (padding + r)/g and length Lc = #{x<L, x=r mod g}.
+// The window of output o in compact coordinates is [o*S - Pc + k*DL], identical to the
+// original window, so values (and -inf padding) are unchanged.
+//
+// A CTA owns TW x TD outputs in (W,D) and HC outputs along H. It walks the input
+// H planes its outputs need; per plane: raw tile -> smem, D-max -> dred, W-max ->
+// per-thread ring slot, and when a plane completes an output's H window, the H-max
+// over the ring is written. The next plane is prefetched into registers while the
+// current one is reduced. Max is separable because the window is a Cartesian product.
+// ---------------------------------------------------------------------------
+// NaN-propagating max in one instruction (PTX max.NaN.f32, sm_80+; also valid in the
+// compute_90 PTX nvcc emits alongside sm_90a, so no __CUDA_ARCH_FEAT_SM90_ALL guard).
+// Replaces the compare/compare/select triple: any NaN operand yields NaN, matching
+// torch's `val > max || isnan(val)` update; +-0 ties compare equal under allclose.
+__device__ __forceinline__ float nan_max(float m, float v) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
+    float r;
+    asm("max.NaN.f32 %0, %1, %2;" : "=f"(r) : "f"(m), "f"(v));
+    return r;
+#else
+    return ((m < v) || (v != v)) ? v : m;
+#endif
+}
+
+// Raw-tile element moved per load: a scalar (any gcd) or an aligned float4 (g == 1,
+// D % 4 == 0, 16B-aligned input). The float4 form cuts the load + st.shared
+// instruction count of the plane fill ~4x; r50->r52 showed this kernel is issue-bound.
+template <bool VEC> struct RawElem { using T = float; };
+template <> struct RawElem<true> { using T = float4; };
+
+// Load one compact H plane of the raw tile into registers (-inf outside the input).
+template <bool VEC, int NLD>
+__device__ __forceinline__ void load_plane(typename RawElem<VEC>::T (&buf)[NLD],
+                                           const int (&off)[NLD],
+                                           const float* __restrict__ in, int hc, int Hc,
+                                           int r, int G, index_t W, index_t D) {
+    const float ninf = __int_as_float(0xff800000);
+    const bool hv = hc >= 0 && hc < Hc;
+    const float* base = in + (hv ? index_t(r + G * hc) * W * D : index_t(0));
+#pragma unroll
+    for (int i = 0; i < NLD; ++i) {
+        if constexpr (VEC) {
+            buf[i] = (hv && off[i] >= 0)
+                         ? __ldg(reinterpret_cast<const float4*>(base + off[i]))
+                         : make_float4(ninf, ninf, ninf, ninf);
+        } else {
+            buf[i] = (hv && off[i] >= 0) ? __ldg(base + off[i]) : ninf;
+        }
+    }
+}
+
+// Generic D-max of one dred entry: K samples at stride DL starting at src.
+template <int K, int DL>
+__device__ __forceinline__ float dmax_generic(const float* src) {
+    float m = __int_as_float(0xff800000);
+#pragma unroll
+    for (int k = 0; k < K; ++k) m = nan_max(m, src[k * DL]);
+    return m;
+}
+
+template <int K, int S, int DL, int TW, int TD, int HC, int NT, bool VEC>
+__global__ void __launch_bounds__(NT) pool_stream(
+    const float* __restrict__ in, float* __restrict__ out,
+    int Hc, int Wc, int Dc, int Pc, int r, int G,
+    index_t W, index_t D, int Ho, int Wo, int Do) {
+    using Elem = typename RawElem<VEC>::T;
+    constexpr int VW = VEC ? 4 : 1;
+    constexpr int SPAN = (K - 1) * DL + 1;
+    constexpr int W_IN = (TW - 1) * S + SPAN;
+    constexpr int D_IN = (TD - 1) * S + SPAN;
+    // VEC: the tile starts at d0c rounded down to a multiple of 4 (shift dsh in [0,3]),
+    // so each smem row holds D_IN + 3 values rounded up to whole float4s.
+    constexpr int D_RS = VEC ? ((D_IN + 3 + 3) / 4) * 4 : D_IN;
+    constexpr int NRAW = W_IN * D_RS;
+    constexpr int NV = NRAW / VW;          // load slots per plane
+    constexpr int VPR = D_RS / VW;         // load slots per smem row
+    constexpr int NLD = (NV + NT - 1) / NT;
+    constexpr int NDR = W_IN * TD;
+    // d0c = blockIdx.x*TD*S - Pc, so its residue mod 4 is the same for every CTA.
+    static_assert(!VEC || (TD * S) % 4 == 0, "VEC needs a CTA-invariant D alignment shift");
+    constexpr int NOUT = TW * TD;
+    constexpr int OPT = (NOUT + NT - 1) / NT;
+    constexpr int NPL = (HC - 1) * S + SPAN;
+    __shared__ __align__(16) float raw[NRAW];
+    __shared__ float dred[NDR];
+    __shared__ float ring[SPAN * NOUT];  // ring[slot * NOUT + o], private to the owner of o
+
+    const float ninf = __int_as_float(0xff800000);
+    const int tid = threadIdx.x;
+    const int do0 = blockIdx.x * TD, wo0 = blockIdx.y * TW, ho0 = blockIdx.z * HC;
+    const int d0c = do0 * S - Pc, w0c = wo0 * S - Pc, h0c = ho0 * S - Pc;
+    // smem column 0 holds compact D coordinate d0c - dsh (a multiple of 4 when VEC).
+    const int dsh = VEC ? (d0c & 3) : 0;
+    const int dal = d0c - dsh;
+
+    // Plane-relative global offsets of this thread's load slots (-1 = padding).
+    // VEC (g == 1, r == 0, Dc == D, D % 4 == 0): a float4 at dcc % 4 == 0 is either
+    // entirely inside [0, Dc) or entirely outside, so one test covers all 4 lanes.
+    int off[NLD];
+#pragma unroll
+    for (int i = 0; i < NLD; ++i) {
+        const int idx = tid + i * NT;
+        int o = -1;
+        if (idx < NV) {
+            const int wr = idx / VPR, dc = (idx - wr * VPR) * VW;
+            const int wc = w0c + wr, dcc = dal + dc;
+            if (wc >= 0 && wc < Wc && dcc >= 0 && dcc < Dc)
+                o = static_cast<int>(index_t(r + G * wc) * D + (r + G * dcc));
+        }
+        off[i] = o;
+    }
+
+    Elem buf[NLD];
+    load_plane<VEC, NLD>(buf, off, in, h0c, Hc, r, G, W, D);
+    for (int p = 0; p < NPL; ++p) {
+        // raw was last read by the D-max of plane p-1, which precedes its second barrier.
+#pragma unroll
+        for (int i = 0; i < NLD; ++i) {
+            const int idx = tid + i * NT;
+            if (idx < NV) reinterpret_cast<Elem*>(raw)[idx] = buf[i];
+        }
+        if (p + 1 < NPL) {  // in flight while this plane is reduced
+            load_plane<VEC, NLD>(buf, off, in, h0c + p + 1, Hc, r, G, W, D);
+        }
+        __syncthreads();
+
+        // D-max: raw[W_IN][D_RS] (window data starts at column dsh) -> dred[W_IN][TD].
+        // dred was last read by the W-max of plane p-1, which precedes the barrier above.
+        if constexpr (K == 4 && S == 4 && DL == 1 && (D_RS % 4) == 0) {
+            // Window of dd starts at row + dsh + 4*dd: float4 if dsh == 0, two float2 if
+            // dsh is even (row stride and raw are 16B-aligned), else scalar.
+            if (dsh == 0) {
+#pragma unroll
+                for (int j = tid; j < NDR; j += NT) {
+                    const int wr = j / TD, dd = j - wr * TD;
+                    const float4 v = *reinterpret_cast<const float4*>(raw + wr * D_RS + dd * 4);
+                    dred[j] = nan_max(nan_max(v.x, v.y), nan_max(v.z, v.w));
+                }
+            } else if ((dsh & 1) == 0) {
+#pragma unroll
+                for (int j = tid; j < NDR; j += NT) {
+                    const int wr = j / TD, dd = j - wr * TD;
+                    const float* src = raw + wr * D_RS + dsh + dd * 4;
+                    const float2 a = *reinterpret_cast<const float2*>(src);
+                    const float2 b = *reinterpret_cast<const float2*>(src + 2);
+                    dred[j] = nan_max(nan_max(a.x, a.y), nan_max(b.x, b.y));
+                }
+            } else {
+#pragma unroll
+                for (int j = tid; j < NDR; j += NT) {
+                    const int wr = j / TD, dd = j - wr * TD;
+                    dred[j] = dmax_generic<K, DL>(raw + wr * D_RS + dsh + dd * S);
+                }
+            }
+        } else {
+#pragma unroll
+            for (int j = tid; j < NDR; j += NT) {
+                const int wr = j / TD, dd = j - wr * TD;
+                dred[j] = dmax_generic<K, DL>(raw + wr * D_RS + dsh + dd * S);
+            }
+        }
+        __syncthreads();
+
+        // W-max into the ring; complete an H window when plane p is its last plane.
+        const int slot = p % SPAN;
+        const int q = p - (SPAN - 1);
+        const int jh = q / S;
+        const bool done = q >= 0 && (q - jh * S) == 0 && jh < HC && (ho0 + jh) < Ho;
+#pragma unroll
+        for (int t = 0; t < OPT; ++t) {
+            const int o = tid + t * NT;
+            if (o < NOUT) {
+                const int ow = o / TD, od = o - ow * TD;
+                const float* src = dred + (ow * S) * TD + od;
+                float m = ninf;
+#pragma unroll
+                for (int k = 0; k < K; ++k) m = nan_max(m, src[k * DL * TD]);
+                ring[slot * NOUT + o] = m;
+                if (done) {
+                    float h = ninf;
+#pragma unroll
+                    for (int k = 0; k < K; ++k)
+                        h = nan_max(h, ring[((jh * S + k * DL) % SPAN) * NOUT + o]);
+                    const int wo = wo0 + ow, dout = do0 + od;
+                    if (wo < Wo && dout < Do)
+                        out[(index_t(ho0 + jh) * Wo + wo) * Do + dout] = h;
+                }
+            }
+        }
+    }
+}
+
+int gcd_int(int a, int b) {
+    while (b != 0) { const int t = a % b; a = b; b = t; }
+    return a;
+}
+
+template <int K, int S, int DL, int TW, int TD, int HC>
+bool launch_stream(const float* in, float* out, index_t H, index_t W, index_t D,
+                   index_t Ho, index_t Wo, index_t Do, int stride, int padding, int dilation) {
+    constexpr int NT = 256;
+    const int g = gcd_int(stride, dilation);
+    const int r = ((-padding) % g + g) % g;
+    const int Pc = (padding + r) / g;
+    auto compact = [&](index_t L) { return L > r ? (L - r + g - 1) / g : index_t(0); };
+    const index_t gx = (Do + TD - 1) / TD, gy = (Wo + TW - 1) / TW, gz = (Ho + HC - 1) / HC;
+    if (W * D > 2147483647LL || H > 2147483647LL || gy > 65535 || gz > 65535 ||
+        gx > 2147483647LL) {
+        return false;
+    }
+    // static_cast, not unsigned(gx): `dim3 grid(unsigned(gx), ...)` is the most vexing
+    // parse (declares a function `grid`), which broke the <<<grid, NT>>> launches.
+    const dim3 grid(static_cast<unsigned>(gx), static_cast<unsigned>(gy),
+                    static_cast<unsigned>(gz));
+    // float4 plane fill needs contiguous compact D (g == 1), whole float4 rows
+    // (D % 4 == 0) and a 16B-aligned base; otherwise use the scalar fill.
+    const bool vec = g == 1 && (D % 4) == 0 &&
+                     (reinterpret_cast<unsigned long long>(in) & 15ULL) == 0;
+    if (vec) {
+        pool_stream<K, S, DL, TW, TD, HC, NT, true><<<grid, NT>>>(
+            in, out, int(compact(H)), int(compact(W)), int(compact(D)), Pc, r, g,
+            W, D, int(Ho), int(Wo), int(Do));
+    } else {
+        pool_stream<K, S, DL, TW, TD, HC, NT, false><<<grid, NT>>>(
+            in, out, int(compact(H)), int(compact(W)), int(compact(D)), Pc, r, g,
+            W, D, int(Ho), int(Wo), int(Do));
+    }
+    return true;
+}
+
+// Dispatch on compact (K, S, DL); tiles are picked per window geometry, not per shape.
+bool try_stream(const float* in, float* out, index_t H, index_t W, index_t D,
+                index_t Ho, index_t Wo, index_t Do, int K, int stride, int padding, int dilation) {
+    const int g = gcd_int(stride, dilation);
+    const int S = stride / g, DL = dilation / g;
+    if (DL != 1) return false;
+#define KH_STREAM(KK, SS, TW, TD, HC) \
+    launch_stream<KK, SS, 1, TW, TD, HC>(in, out, H, W, D, Ho, Wo, Do, stride, padding, dilation)
+    // Small K: shorter H runs and narrower D tiles keep >=256 CTAs on compact
+    // 128^3..170^3 domains (HC=64 left only 32..99 CTAs for 78 SMs).
+    if (S == 1 && K == 2) return KH_STREAM(2, 1, 16, 32, 16);
+    if (S == 1 && K == 3) return KH_STREAM(3, 1, 16, 32, 16);
+    if (S == 1 && K == 5) return KH_STREAM(5, 1, 16, 64, 64);
+    if (S == 2 && K == 3) return KH_STREAM(3, 2, 8, 32, 32);
+    if (S == 3 && K == 7) return KH_STREAM(7, 3, 8, 32, 32);
+    if (S == 4 && K == 4) return KH_STREAM(4, 4, 8, 32, 16);
+#undef KH_STREAM
+    return false;
+}
+
+// floor(numerator / stride) + 1, clamped for empty output axes.
+index_t output_extent(size_t size, int kernel_size, int stride, int padding, int dilation) {
+    const index_t numerator = index_t(size) + 2 * index_t(padding)
+                           - index_t(dilation) * (kernel_size - 1) - 1;
+    return numerator < 0 ? 0 : numerator / stride + 1;
+}
+} // namespace
+
+extern "C" void solution(const float* input, int kernel_size, int stride, int padding, int dilation, float* output, size_t H, size_t W, size_t D) {
+    if (kernel_size <= 0 || stride <= 0 || dilation <= 0 || padding < 0) return;
+    const index_t Ho = output_extent(H, kernel_size, stride, padding, dilation);
+    const index_t Wo = output_extent(W, kernel_size, stride, padding, dilation);
+    const index_t Do = output_extent(D, kernel_size, stride, padding, dilation);
+    if (Ho == 0 || Wo == 0 || Do == 0) return;
+    if (try_stream(input, output, index_t(H), index_t(W), index_t(D), Ho, Wo, Do,
+                   kernel_size, stride, padding, dilation)) {
+        return;
+    }
+    const dim3 block(32, 8, 1); // Same contiguous-layout block shape as the seed.
+    const index_t row_blocks = (Ho * Wo + block.y - 1) / block.y;
+    const dim3 grid(static_cast<unsigned>((Do + block.x - 1) / block.x),
+                    static_cast<unsigned>(row_blocks < 65535 ? row_blocks : 65535), 1);
+    max_pool3d_single_out_frame<<<grid, block>>>(
+        input, output, index_t(H), index_t(W), index_t(D), Ho, Wo, Do,
+        kernel_size, stride, padding, dilation);
+}
