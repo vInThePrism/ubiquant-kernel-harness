@@ -23,8 +23,8 @@ from autosubmit.parsers import parse_problem_url
 
 REPO = Path(__file__).resolve().parents[2]
 
-SEED_PROMPT = """读 AGENTS.md、{d}/spec/problem.md（平台题目页的文本）、{d}/spec/{starter}（平台给的起始代码）和 {d}/refs.toml（已检出的开源强参考，文件在 vendor/refs/ 下）。**不要从零写**：以 role = "seed" 的参考为基础移植；如果 seed 和本题算法明显不是一回事（例如给图算法题配了 GEMM），忽略它，改用 oracle/related 参考的算法结构，参考都不适用时按题面实现成熟的标准 GPU 算法。
-**语义以 tensara 的 def.py 为准**（vendor/refs/tensara__problems/problems/<题>/def.py：reference_solution 是平台的参考实现，generate_test_cases 是真实测试数据与参数，verify_result 是容差）。spec/problem.md 是从网页数学公式抽出来的文本，公式常常错乱，不要从它推断语义细节（2026-11-25 有 agent 从错乱公式推出“最后一个轴不做 dilation”，导致整题错答）。签名以 starter 为准。**不要因为歧义而退出**：冲突写进 notes.md 的「待人类确认」，然后继续把解写完。
+SEED_PROMPT = """读 AGENTS.md、{d}/spec/problem_latex.md（平台题目页文本，公式是 LaTeX；没有这个文件才读 spec/problem.md）、{d}/spec/{starter}（平台给的起始代码）和 {d}/refs.toml（已检出的开源强参考，文件在 vendor/refs/ 下）。**不要从零写**：以 role = "seed" 的参考为基础移植；如果 seed 和本题算法明显不是一回事（例如给图算法题配了 GEMM），忽略它，改用 oracle/related 参考的算法结构，参考都不适用时按题面实现成熟的标准 GPU 算法。
+**语义以 tensara 的 def.py 为准**（vendor/refs/tensara__problems/problems/<题>/def.py：reference_solution 是平台的参考实现，generate_test_cases 是真实测试数据与参数，verify_result 是容差）。题面公式本身可能有笔误或前后矛盾（2026-11-25 max-pool-3d：题面主公式最后一个轴漏写了 dilation，而输出尺寸公式和评测用的 PyTorch 都对三个轴做 dilation；照主公式写导致整题错答）。语义冲突时以评测实际运行的参考实现为准；没有 def.py 时选与题面其余部分（输出尺寸、测试参数、注释）一致的解释，并写进「待人类确认」。签名以 starter 为准。**不要因为歧义而退出**：冲突写进 notes.md 的「待人类确认」，然后继续把解写完。
 {refs}
 只做下面几件事，然后退出：
 0) 写 {d}/insights.md（第一性原理分析，后续每轮都按它选方向）：
@@ -100,6 +100,8 @@ def main(argv=None) -> int:
         text = re.sub(r'(?m)^t_std_ms\s*=.*\n?', "", text)
         toml_path.write_text(text)
     starter = "starter" + (".cu" if args.lang == "cuda" else ".py")
+    from harness.spec_text import write_for
+    write_for(REPO / "problems" / slug / "spec")  # 公式还原成 LaTeX：spec/problem_latex.md
     if not args.refetch_only and args.refs:
         # 先准备开源强参考：scout（可联网）→ git 检出 → 关键词兜底；保证有一个强 base 可移植
         scout = args.scout_agent or args.agent

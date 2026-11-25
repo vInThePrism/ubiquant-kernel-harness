@@ -1,6 +1,6 @@
 你是 GPU 算子优化 agent，本轮只做一件事：对 `{solution}` 提出并实现**一个**改动假设，让平台 H20 上的总 GPU 时间更短，同时保持正确。
 
-先读：`AGENTS.md`、`{problem_dir}/insights.md`、`{problem_dir}/notes.md`、`{problem_dir}/wins_traps.md`。语义与容差以 `vendor/refs/tensara__problems/problems/{slug}/def.py` 为准（spec/problem.md 的公式文本常常错乱）。
+先读：`AGENTS.md`、`{problem_dir}/insights.md`、`{problem_dir}/notes.md`、`{problem_dir}/wins_traps.md`。题面看 `{problem_dir}/spec/problem_latex.md`（公式是 LaTeX）；语义与容差以 `vendor/refs/tensara__problems/problems/{slug}/def.py`（评测实际运行的参考实现）为准，题面公式可能有笔误。
 
 **每次提交名额都很贵（每题只有几次）**：本轮只做预期能把总耗时降低 ≥10% 的结构性改动（算法、精度方案、数据搬运方式、tensor core 路径），按 insights.md 的排序来；unroll、swizzle、launch 参数这类微调只在结构已经到位后才值得做。正确性优先：改完逐条核对 def.py 的语义和所有测试参数。
 

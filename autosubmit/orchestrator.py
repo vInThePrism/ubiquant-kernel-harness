@@ -194,6 +194,7 @@ class Runner:
         self.done: dict[str, str] = {}
         self.idle_launches: dict[str, int] = {s: 0 for s in slugs}
         self.crashes: dict[str, int] = {s: 0 for s in slugs}
+        self.cooldown: dict[str, float] = {}
         self.best_seen = {s: best(contest, s).get("total_us") for s in slugs}
         self.start_rows = len(platform_rows(contest))
         self.limits = {"contest": contest, "total": budget,
@@ -259,7 +260,10 @@ class Runner:
                     self.done[slug] = f"连续 3 次没交出东西，需要人看 logs/auto-{slug}.log"
             else:
                 self.idle_launches[slug] = 0
-            if proc.returncode not in (0, None) and spent < allow:
+            if proc.returncode == 75:  # 实现层报告 agent 额度/登录失效：冷却 15 分钟再试，不算崩溃
+                self.cooldown[slug] = time.time() + 900
+                say(f"⏸ {slug}：agent 额度用完或登录失效，15 分钟后自动重试（期间不消耗提交）")
+            elif proc.returncode not in (0, None) and spent < allow:
                 self.crashes[slug] += 1
                 if self.crashes[slug] >= 6:
                     self.done[slug] = f"驱动反复中断，看 logs/auto-{slug}.log 末尾"
@@ -283,7 +287,9 @@ class Runner:
         self.write_status()
         while True:
             self.reap()
-            waiting = [s for s in self.slugs if s not in self.done and s not in self.procs]
+            waiting = [s for s in self.slugs if s not in self.done and s not in self.procs
+                       and self.cooldown.get(s, 0) <= time.time()]
+            cooling = [s for s in self.slugs if s not in self.done and s not in self.procs and s not in waiting]
             tail = [r.get("status") for r in platform_rows(self.contest)[self.start_rows:]][-3:]
             if len(tail) == 3 and all(x == "HARNESS_ERROR" for x in tail):
                 say("连续 3 次提交都是 HARNESS_ERROR：网页自动化可能失效（页面改版或登录过期）。"
@@ -295,7 +301,7 @@ class Runner:
             if avail <= 0 and not self.procs:
                 say("提交名额用完。")
                 break
-            if not waiting and not self.procs:
+            if not waiting and not self.procs and not cooling:
                 say("所有题目都已完成。")
                 break
             # 已用名额少的题先跑

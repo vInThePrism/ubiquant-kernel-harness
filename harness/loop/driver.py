@@ -656,6 +656,30 @@ def fix_mode_block(cfg: ProblemCfg, st: State) -> str:
             f"round_report 的 change_class 写 other，hypothesis 写清修了什么。\n\n")
 
 
+def soft(rec: dict, name: str, fn, *args, **kwargs):
+    """非关键记账：失败写进 rec["bookkeeping_errors"] 并打印，不中断本轮。"""
+    try:
+        return fn(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001 —— 正是要兜住任何记账异常
+        rec.setdefault("bookkeeping_errors", []).append(f"{name}: {type(exc).__name__}: {exc}"[:300])
+        print(f"[bookkeeping] {name} failed: {exc}", file=sys.stderr)
+        return None
+
+
+def _evolve_failure(cfg: ProblemCfg, rec: dict, failure, timeout_s: int) -> None:
+    if not failure[1]:
+        return
+    from harness.evolve.propose import run as propose_rule
+    failure_id = f"{cfg.slug}/{rec['ts']}"
+    tpl = tomllib.loads((REPO / "harness/loop/agents.toml").read_text())[cfg.evolve_agent]["cmd"]
+    state = propose_rule(REPO, failure_id, tpl, timeout_s, REPO / "logs" / f"evolve-{cfg.slug}-{rec['ts']}.log")
+    rec["tool_proposal"] = {k: state.get(k) for k in ("state", "rule_id", "gate_error", "detail")}
+    if state.get("state") == "gated" and cfg.evolve_accept in ("warning", "error"):
+        from harness.evolve.propose import accept as accept_rule
+        done = accept_rule(REPO, failure_id, severity=cfg.evolve_accept)
+        rec["tool_proposal"]["auto_accept"] = {k: done.get(k) for k in ("state", "rule_id", "installed", "detail")}
+
+
 def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_n: int,
               timeout_s: int, eval_mode: str = "platform", branch_every: int = 3, proposal=None) -> dict:
     sol = REPO / cfg.solution
@@ -758,41 +782,35 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
             rec["milestone"] = progress
     except (OSError, ValueError, KeyError) as exc:
         rec["milestone"] = {"error": str(exc)}
-    failure = record_failure(cfg, rec, candidate, seed, schedule)
+    failure = soft(rec, "record_failure", record_failure, cfg, rec, candidate, seed, schedule)
     if failure:
         rec["failure"], rec["failure_novel"] = failure
-        if cfg.evolve_agent and failure[1]:
-            from harness.evolve.propose import run as propose_rule
-            failure_id = f"{cfg.slug}/{rec['ts']}"
-            tpl = tomllib.loads((REPO / "harness/loop/agents.toml").read_text())[cfg.evolve_agent]["cmd"]
-            state = propose_rule(REPO, failure_id, tpl, timeout_s,
-                                 REPO / "logs" / f"evolve-{cfg.slug}-{rec['ts']}.log")
-            rec["tool_proposal"] = {k: state.get(k) for k in ("state", "rule_id", "gate_error", "detail")}
-            if state.get("state") == "gated" and cfg.evolve_accept in ("warning", "error"):
-                from harness.evolve.propose import accept as accept_rule
-                done = accept_rule(REPO, failure_id, severity=cfg.evolve_accept)
-                rec["tool_proposal"]["auto_accept"] = {k: done.get(k) for k in ("state", "rule_id", "installed", "detail")}
+    if failure and cfg.evolve_agent:
+        soft(rec, "evolve", _evolve_failure, cfg, rec, failure, timeout_s)
 
+
+    # 关键状态（解文件、最好成绩、轮次日志）先落盘；其余记账都是“软”的：出错只记进 rec，不让整轮作废。
+    # （2026-11-25：wins_traps 解析异常让每一轮在 agent 干完活后崩溃，token 全白花。）
     if rec["decision"] == "keep":
-        from harness.promote import promote
-        rec["reference"] = promote(REPO, cfg, rec, candidate, schedule)
         shutil.copyfile(candidate, sol)
+        st.best_total_us, st.best_points, st.no_gain_rounds = rec["total_us"], rec.get("points"), 0
         st.best_local_us = rec.get("local_total_us")
         (cfg.dir / "scratch").mkdir(exist_ok=True)
-        (cfg.dir / "scratch/profile_best.txt").write_text(rec["feedback"])
-        update_wins_traps(cfg.dir / "wins_traps.md", rec["decision"], report, rec.get("total_us"))
+        (cfg.dir / "scratch/profile_best.txt").write_text(rec.get("feedback") or "")
+        from harness.promote import promote
+        rec["reference"] = soft(rec, "promote", promote, REPO, cfg, rec, candidate, schedule)
+        soft(rec, "wins_traps", update_wins_traps, cfg.dir / "wins_traps.md", rec["decision"], report, rec.get("total_us"))
         paths = [cfg.solution, str(cfg.dir / "notes.md"), str(cfg.dir / "wins_traps.md")]
         paths = [path for path in paths if (REPO / path).exists()]
-        _git("add", "--", *paths)
-        _git("commit", "-q", "-m", f"[{cfg.slug}] {rec.get('total_us')} us: {rec.get('hypothesis', '')[:60]}", "--", *paths)
-        st.best_total_us, st.best_points, st.no_gain_rounds = rec["total_us"], rec.get("points"), 0
+        soft(rec, "git_add", _git, "add", "--", *paths)
+        soft(rec, "git_commit", _git, "commit", "-q", "-m", f"[{cfg.slug}] {rec.get('total_us')} us: {rec.get('hypothesis', '')[:60]}", "--", *paths)
     else:
         st.no_gain_rounds += 1
-        update_wins_traps(cfg.dir / "wins_traps.md", rec["decision"], report, rec.get("total_us"))
+        soft(rec, "wins_traps", update_wins_traps, cfg.dir / "wins_traps.md", rec["decision"], report, rec.get("total_us"))
     st.recent.append(rec)
     st.n_rounds += 1
     ROUNDS_LOG.parent.mkdir(parents=True, exist_ok=True)
     with ROUNDS_LOG.open("a") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    record_case(cfg, rec)
+    soft(rec, "record_case", record_case, cfg, rec)
     return rec
