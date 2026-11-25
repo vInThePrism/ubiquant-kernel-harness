@@ -280,11 +280,15 @@ class Runner:
                     self.done[slug] = f"连续 3 次没交出东西，需要人看 logs/auto-{slug}.log"
             else:
                 self.idle_launches[slug] = 0
+            if proc.returncode == 0 and spent:
+                self.crashes[slug] = 0
             if proc.returncode == 75:  # 实现层报告 agent 额度/登录失效：冷却 15 分钟再试，不算崩溃
                 self.cooldown[slug] = time.time() + 900
                 say(f"⏸ {slug}：agent 额度用完或登录失效，15 分钟后自动重试（期间不消耗提交）")
             elif proc.returncode not in (0, None) and spent < allow:
                 self.crashes[slug] += 1
+                # 崩溃后退避（1,2,4…分钟，最多 10 分钟），不要每 10 秒原地重启刷屏；期间可以热修代码
+                self.cooldown[slug] = time.time() + min(600, 60 * 2 ** (self.crashes[slug] - 1))
                 if self.crashes[slug] >= 12:
                     self.done[slug] = f"驱动反复中断，看 logs/auto-{slug}.log 末尾"
             say(f"■ {slug} 本轮结束：用了 {spent}/{allow} 次（退出码 {proc.returncode}）"

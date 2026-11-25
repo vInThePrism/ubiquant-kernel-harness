@@ -226,8 +226,12 @@ def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCf
         prompt += "\n\n" + milestone_block
         inputs.append(Path("problems") / cfg.slug / "milestone.md")
     prompt += reference_block(cfg, inputs, milestone=bool(milestone_block))
-    prompt += cross_run_context(cfg, seed or REPO / cfg.solution, tags, inputs_out := [], hot=prompt,
-                                query_extra=milestone_block or "")
+    inputs_out = []
+    try:  # 附加上下文只是锦上添花：坏一条记录不能让整轮（乃至整道题）崩掉（2026-11-25 promote 的 None 格式化）
+        prompt += cross_run_context(cfg, seed or REPO / cfg.solution, tags, inputs_out, hot=prompt,
+                                    query_extra=milestone_block or "")
+    except Exception as exc:  # noqa: BLE001
+        print(json.dumps({"warn": "cross_run_context", "error": repr(exc)[:300]}), flush=True)
     inputs.extend(inputs_out)
     fails = related(REPO, cfg.slug, tags)
     if fails:
