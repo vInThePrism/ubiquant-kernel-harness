@@ -56,7 +56,8 @@ def pick_agents(choice: str) -> str:
     have = [a for a in ("codex", "claude") if shutil.which(a)]
     if not have:
         raise SystemExit("没找到 codex 或 claude 命令行。先安装并登录其中一个（npm i -g @openai/codex 或 Claude Code）。")
-    return have[0]  # 默认 codex 跑搜索，省 Claude 额度；两个都想用：--agent codex,claude
+    # 装了几个就用几个：codex 在前；某个额度用完时实现层自动只用剩下的（2026-11-25 codex 额度耗尽后整场停摆）
+    return ",".join(have)
 
 
 _HEALTH: dict[str, bool] = {}
@@ -254,7 +255,7 @@ class Runner:
                 continue
             spent = used(self.contest, slug) - start
             del self.procs[slug]
-            if spent == 0:  # 排名计分：达到 1.5 倍也继续往更快搜，直到名额用完
+            if spent == 0 and proc.returncode == 0:  # 只有正常退出却没交出东西才算“卡住”；网页/额度问题不算
                 self.idle_launches[slug] += 1
                 if self.idle_launches[slug] >= 3:
                     self.done[slug] = f"连续 3 次没交出东西，需要人看 logs/auto-{slug}.log"
@@ -265,7 +266,7 @@ class Runner:
                 say(f"⏸ {slug}：agent 额度用完或登录失效，15 分钟后自动重试（期间不消耗提交）")
             elif proc.returncode not in (0, None) and spent < allow:
                 self.crashes[slug] += 1
-                if self.crashes[slug] >= 6:
+                if self.crashes[slug] >= 12:
                     self.done[slug] = f"驱动反复中断，看 logs/auto-{slug}.log 末尾"
             say(f"■ {slug} 本轮结束：用了 {spent}/{allow} 次（退出码 {proc.returncode}）"
                 + (f"，标记完成：{self.done[slug]}" if slug in self.done else ""))

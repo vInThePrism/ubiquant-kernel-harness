@@ -160,7 +160,11 @@ for i in range(a.rounds):
         print(json.dumps({k: rec.get(k) for k in ("ts", "agent", "decision", "total_us", "backend", "points",
                                                    "from_insight", "predicted_total_us", "hypothesis")},
                          ensure_ascii=False), flush=True)
-        if rec.get("agent_rc") == 77:  # agent 额度用完或登录失效：用 75 退出，调度器冷却后再启动
+        if rec.get("agent_rc") == 77:  # agent 额度用完或登录失效：换剩下的 agent 继续；都不行才退出 75 让调度器冷却
+            if agent in agents and len(agents) > 1:
+                agents.remove(agent)
+                print(json.dumps({"agent_dropped": agent, "remaining": agents}), flush=True)
+                continue
             print(json.dumps({"pause": "agent quota/login", "agent": agent}), flush=True)
             raise SystemExit(75)
         if rec.get("agent_rc") in (124, 126, 127) or rec.get("status") in ("CANCELLED", "HARNESS_ERROR", "DriverError", "BUDGET_EXHAUSTED"):
