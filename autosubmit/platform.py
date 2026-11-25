@@ -103,8 +103,11 @@ class PlatformExecutor:
         from playwright.sync_api import sync_playwright  # 延迟导入：解析器测试不需要 playwright
 
         self._pw = sync_playwright().start()
+        # 实测（2026-11-25）：真无头 Chromium 打开题目页时编辑器加载不出来（60s 超时）。
+        # 所以“无头”改为有头浏览器 + 窗口放到屏幕外，页面行为与手动打开一致，又不挡视线。
+        args = ["--window-position=-3000,-3000"] if self.headless else []
         self._ctx = self._pw.chromium.launch_persistent_context(
-            str(self.profile_dir), headless=self.headless, slow_mo=self.slow_mo,
+            str(self.profile_dir), headless=False, slow_mo=self.slow_mo, args=args,
             viewport={"width": 1440, "height": 900},
             timezone_id="Asia/Shanghai",  # 页面时间按北京时间渲染，和 beijing_now() 可比
         )
