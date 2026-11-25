@@ -204,6 +204,47 @@ __device__ __forceinline__ float dmax_generic(const float* src) {
     return m;
 }
 
+// Vectorized D-max of Q consecutive dred entries (DL == 1) from one smem run.
+// src is 16B-aligned and holds compact D columns starting DSH before the first
+// window, so entry i's window is src[DSH + i*S .. DSH + i*S + K - 1]. The run is
+// read with LDS.128 (vs K scalar LDS per entry) and reduced in registers via S-block
+// maxima: with K = A*S + B, entry i = max(blk[i..i+A-1], first B of block i+A).
+template <int K, int S, int Q, int DSH>
+__device__ __forceinline__ void dmax_vec_run(const float* src, float (&res)[Q]) {
+    constexpr int NEED = DSH + (Q - 1) * S + K;  // columns read from src
+    constexpr int NF = (NEED + 3) / 4;
+    constexpr int A = K / S, B = K - A * S;
+    float v[NF * 4];
+#pragma unroll
+    for (int f = 0; f < NF; ++f) {
+        const float4 x = reinterpret_cast<const float4*>(src)[f];
+        v[4 * f] = x.x; v[4 * f + 1] = x.y; v[4 * f + 2] = x.z; v[4 * f + 3] = x.w;
+    }
+    // full[j]: max of all S columns of block j (blocks 0 .. Q+A-2 are needed whole).
+    // pre[j]:  max of the first B columns of block j (blocks A .. Q+A-1).
+    // Entry i's window covers blocks i..i+A-1 entirely plus the first B of block i+A.
+    // (r67 bug: it used the FULL block i+A for every i except the last, widening the
+    // D window from K to (A+1)*S and returning values from outside the window.)
+    static_assert(B < S, "B must be a strict prefix of a block");
+    float full[Q + A - 1];
+#pragma unroll
+    for (int j = 0; j < Q + A - 1; ++j) {
+        float m = __int_as_float(0xff800000);
+#pragma unroll
+        for (int e = 0; e < S; ++e) m = nan_max(m, v[DSH + j * S + e]);
+        full[j] = m;
+    }
+#pragma unroll
+    for (int i = 0; i < Q; ++i) {
+        float m = full[i];
+#pragma unroll
+        for (int a = 1; a < A; ++a) m = nan_max(m, full[i + a]);
+#pragma unroll
+        for (int e = 0; e < B; ++e) m = nan_max(m, v[DSH + (i + A) * S + e]);
+        res[i] = m;
+    }
+}
+
 template <int K, int S, int DL, int TW, int TD, int HC, int NT, bool VEC>
 __global__ void __launch_bounds__(NT) pool_stream(
     const float* __restrict__ in, float* __restrict__ out,
@@ -228,7 +269,7 @@ __global__ void __launch_bounds__(NT) pool_stream(
     constexpr int OPT = (NOUT + NT - 1) / NT;
     constexpr int NPL = (HC - 1) * S + SPAN;
     __shared__ __align__(16) float raw[NRAW];
-    __shared__ float dred[NDR];
+    __shared__ __align__(16) float dred[NDR];
     __shared__ float ring[SPAN * NOUT];  // ring[slot * NOUT + o], private to the owner of o
 
     const float ninf = __int_as_float(0xff800000);
@@ -272,7 +313,29 @@ __global__ void __launch_bounds__(NT) pool_stream(
 
         // D-max: raw[W_IN][D_RS] (window data starts at column dsh) -> dred[W_IN][TD].
         // dred was last read by the W-max of plane p-1, which precedes the barrier above.
-        if constexpr (K == 4 && S == 4 && DL == 1 && (D_RS % 4) == 0) {
+        if constexpr (VEC && K == 7 && S == 3 && DL == 1) {
+            // One thread per Q=4 consecutive dred entries of a row: its run starts at
+            // column 12t (16B-aligned), 8 lanes per row hit banks 12t mod 32 -> each
+            // LDS.128 quarter-warp phase is conflict-free. dsh is CTA-uniform.
+            constexpr int Q = 4, TPR = TD / Q, NIT = W_IN * TPR;
+            static_assert(TD % Q == 0 && (Q * S) % 4 == 0 && D_RS % 4 == 0, "vec D-max layout");
+            static_assert((TPR - 1) * Q * S + ((3 + (Q - 1) * S + K + 3) / 4) * 4 <= D_RS,
+                          "vec D-max run must stay inside the smem row");
+#pragma unroll
+            for (int it = tid; it < NIT; it += NT) {
+                const int wr = it / TPR, t = it - wr * TPR;
+                const float* src = raw + wr * D_RS + t * (Q * S);
+                float res[Q];
+                switch (dsh) {
+                    case 0: dmax_vec_run<K, S, Q, 0>(src, res); break;
+                    case 1: dmax_vec_run<K, S, Q, 1>(src, res); break;
+                    case 2: dmax_vec_run<K, S, Q, 2>(src, res); break;
+                    default: dmax_vec_run<K, S, Q, 3>(src, res); break;
+                }
+                *reinterpret_cast<float4*>(dred + wr * TD + t * Q) =
+                    make_float4(res[0], res[1], res[2], res[3]);
+            }
+        } else if constexpr (K == 4 && S == 4 && DL == 1 && (D_RS % 4) == 0) {
             // Window of dd starts at row + dsh + 4*dd: float4 if dsh == 0, two float2 if
             // dsh is even (row stride and raw are 16B-aligned), else scalar.
             if (dsh == 0) {
@@ -336,6 +399,145 @@ __global__ void __launch_bounds__(NT) pool_stream(
     }
 }
 
+__device__ __forceinline__ float4 nan_max4(float4 a, float4 b) {
+    return make_float4(nan_max(a.x, b.x), nan_max(a.y, b.y), nan_max(a.z, b.z), nan_max(a.w, b.w));
+}
+
+// ---------------------------------------------------------------------------
+// Block-reduced streaming for compact S > 1, DL == 1, g == 1, float4 D rows.
+// K = A*S + B. W rows of the tile are grouped into S-row blocks; each fill thread
+// loads one block column (S float4 rows) and reduces it in registers to
+//   bfull[j] = max over the S rows of block j      (j < TW+A-1)
+//   bpre[j]  = max over the first B rows of block j (A <= j, B > 0)
+// so W-max is A-1 (+1) float4 maxima per (ow, float4 column) and the D-max reads an
+// 8-row W-reduced tile instead of the W_IN-row raw tile. Output window rows
+// [ow*S, ow*S+K) = blocks ow..ow+A-1 entirely + first B rows of block ow+A.
+// One fill item per thread (NT = items rounded to a warp), so prefetch regs = S float4.
+// Per plane: fill -> sync -> W-max -> sync -> D-max (64 threads, 4 outputs each) -> ring.
+// bfull/bpre are last read by W-max(p), before sync 2 of p; wred is last read by
+// D-max(p), before sync 1 of p+1; ring slots are private to their D-max thread.
+// ---------------------------------------------------------------------------
+template <int K, int S, int TW, int TD> struct BlkCfg {
+    static constexpr int A = K / S, B = K - A * S;
+    static constexpr int W_IN = (TW - 1) * S + K;
+    static constexpr int D_IN = (TD - 1) * S + K;
+    static constexpr int D_RS = ((D_IN + 3 + 3) / 4) * 4;
+    static constexpr int VPR = D_RS / 4;
+    static constexpr int NBF = TW + A - 1;
+    static constexpr int NB = B > 0 ? TW + A : NBF;
+    static constexpr int NFI = NB * VPR;
+    static constexpr int NT = ((NFI + 31) / 32) * 32;
+};
+
+template <int K, int S, int TW, int TD, int HC>
+__global__ void __launch_bounds__(BlkCfg<K, S, TW, TD>::NT) pool_blk(
+    const float* __restrict__ in, float* __restrict__ out,
+    int Hc, int Wc, int Dc, int Pc, index_t W, index_t D, int Ho, int Wo, int Do) {
+    using C = BlkCfg<K, S, TW, TD>;
+    constexpr int A = C::A, B = C::B, W_IN = C::W_IN, D_RS = C::D_RS, VPR = C::VPR;
+    constexpr int NBF = C::NBF, NB = C::NB, NFI = C::NFI, NT = C::NT;
+    constexpr int NWI = TW * VPR;
+    constexpr int Q = 4, TPR = TD / Q, NDT = TW * TPR;
+    // LDS.128 phases are 8 lanes: let the lane-fast index be the one whose float4
+    // stride is odd (t: Q*S/4 float4s; ow: VPR float4s) so the 8 lanes hit 8 bank groups.
+    constexpr bool T_FAST = ((Q * S / 4) & 1) == 1;
+    constexpr int NPL = (HC - 1) * S + K;
+    static_assert(B < S && TD % Q == 0 && (Q * S) % 4 == 0 && (TD * S) % 4 == 0, "blk layout");
+    static_assert(NDT <= NT && NFI <= NT, "one fill item per thread");
+    static_assert((TPR - 1) * Q * S + ((3 + (Q - 1) * S + K + 3) / 4) * 4 <= D_RS,
+                  "vec D-max run must stay inside the smem row");
+    __shared__ float4 bfull[NBF * VPR];
+    __shared__ float4 bpre[(B > 0 ? NB : 1) * VPR];
+    __shared__ __align__(16) float wred[TW * D_RS];
+    __shared__ float4 ring[K * NDT];
+
+    const float ninf = __int_as_float(0xff800000);
+    const float4 ninf4 = make_float4(ninf, ninf, ninf, ninf);
+    const int tid = threadIdx.x;
+    const int do0 = blockIdx.x * TD, wo0 = blockIdx.y * TW, ho0 = blockIdx.z * HC;
+    const int d0c = do0 * S - Pc, w0c = wo0 * S - Pc, h0c = ho0 * S - Pc;
+    const int dsh = d0c & 3;
+    const int dal = d0c - dsh;
+
+    // This thread's fill item: block jf, float4 column cf; plane-relative offsets.
+    const int jf = tid / VPR, cf = tid - jf * VPR;
+    int off[S];
+#pragma unroll
+    for (int e = 0; e < S; ++e) {
+        const int rr = jf * S + e, wc = w0c + rr, dcc = dal + 4 * cf;
+        off[e] = (tid < NFI && rr < W_IN && wc >= 0 && wc < Wc && dcc >= 0 && dcc < Dc)
+                     ? static_cast<int>(index_t(wc) * D + dcc) : -1;
+    }
+    float4 buf[S];
+    auto load = [&](int hc) {
+        const bool hv = hc >= 0 && hc < Hc;
+        const float* base = in + (hv ? index_t(hc) * W * D : index_t(0));
+#pragma unroll
+        for (int e = 0; e < S; ++e)
+            buf[e] = (hv && off[e] >= 0) ? __ldg(reinterpret_cast<const float4*>(base + off[e]))
+                                         : ninf4;
+    };
+
+    // D-max / output ownership: ow row, 4 consecutive od starting at Q*t.
+    const int ow = T_FAST ? tid / TPR : tid % TW;
+    const int tq = T_FAST ? tid - (tid / TPR) * TPR : tid / TW;
+
+    load(h0c);
+    for (int p = 0; p < NPL; ++p) {
+        if (tid < NFI) {
+            float4 m = buf[0];
+#pragma unroll
+            for (int e = 1; e < S; ++e) {
+                if constexpr (B > 0) {
+                    if (e == B && jf >= A) bpre[jf * VPR + cf] = m;
+                }
+                m = nan_max4(m, buf[e]);  // 1 <= B < S, so the e == B store always runs
+            }
+            if (jf < NBF) bfull[jf * VPR + cf] = m;
+        }
+        if (p + 1 < NPL) load(h0c + p + 1);  // in flight while this plane is reduced
+        __syncthreads();
+
+#pragma unroll
+        for (int w = tid; w < NWI; w += NT) {
+            const int r = w / VPR, c = w - r * VPR;
+            float4 m = bfull[r * VPR + c];
+#pragma unroll
+            for (int a = 1; a < A; ++a) m = nan_max4(m, bfull[(r + a) * VPR + c]);
+            if constexpr (B > 0) m = nan_max4(m, bpre[(r + A) * VPR + c]);
+            *reinterpret_cast<float4*>(wred + r * D_RS + 4 * c) = m;
+        }
+        __syncthreads();
+
+        if (tid < NDT) {
+            const float* src = wred + ow * D_RS + tq * (Q * S);
+            float res[Q];
+            switch (dsh) {
+                case 0: dmax_vec_run<K, S, Q, 0>(src, res); break;
+                case 1: dmax_vec_run<K, S, Q, 1>(src, res); break;
+                case 2: dmax_vec_run<K, S, Q, 2>(src, res); break;
+                default: dmax_vec_run<K, S, Q, 3>(src, res); break;
+            }
+            ring[(p % K) * NDT + tid] = make_float4(res[0], res[1], res[2], res[3]);
+            const int q = p - (K - 1);
+            const int jh = q / S;
+            if (q >= 0 && (q - jh * S) == 0 && jh < HC && (ho0 + jh) < Ho) {
+                float4 h = ninf4;
+#pragma unroll
+                for (int k = 0; k < K; ++k) h = nan_max4(h, ring[((jh * S + k) % K) * NDT + tid]);
+                const int wo = wo0 + ow, dout = do0 + tq * Q;
+                if (wo < Wo) {
+                    float* dst = out + (index_t(ho0 + jh) * Wo + wo) * Do + dout;
+                    if (dout + 0 < Do) dst[0] = h.x;
+                    if (dout + 1 < Do) dst[1] = h.y;
+                    if (dout + 2 < Do) dst[2] = h.z;
+                    if (dout + 3 < Do) dst[3] = h.w;
+                }
+            }
+        }
+    }
+}
+
 int gcd_int(int a, int b) {
     while (b != 0) { const int t = a % b; a = b; b = t; }
     return a;
@@ -363,9 +565,15 @@ bool launch_stream(const float* in, float* out, index_t H, index_t W, index_t D,
     const bool vec = g == 1 && (D % 4) == 0 &&
                      (reinterpret_cast<unsigned long long>(in) & 15ULL) == 0;
     if (vec) {
-        pool_stream<K, S, DL, TW, TD, HC, NT, true><<<grid, NT>>>(
-            in, out, int(compact(H)), int(compact(W)), int(compact(D)), Pc, r, g,
-            W, D, int(Ho), int(Wo), int(Do));
+        if constexpr (S > 1 && DL == 1) {
+            // g == 1 here, so r == 0 and compact coordinates equal the input ones.
+            pool_blk<K, S, TW, TD, HC><<<grid, BlkCfg<K, S, TW, TD>::NT>>>(
+                in, out, int(H), int(W), int(D), Pc, W, D, int(Ho), int(Wo), int(Do));
+        } else {
+            pool_stream<K, S, DL, TW, TD, HC, NT, true><<<grid, NT>>>(
+                in, out, int(compact(H)), int(compact(W)), int(compact(D)), Pc, r, g,
+                W, D, int(Ho), int(Wo), int(Do));
+        }
     } else {
         pool_stream<K, S, DL, TW, TD, HC, NT, false><<<grid, NT>>>(
             in, out, int(compact(H)), int(compact(W)), int(compact(D)), Pc, r, g,
