@@ -7,6 +7,7 @@
 - **只用 CUDA C++（nvcc 13.0.2）或 CuTe DSL（cutlass 4.3.5）。不用 Triton。**
 - CUDA：导出 `extern "C" void solution(...)`，参数为设备指针 + 尺寸；可 `cudaMalloc` 临时缓冲区（可跨调用复用，但**不得缓存输入或结果**）。
 - `#include` 只能用 CUDA/标准库自带头文件；**CUTLASS / CuTe C++ 头文件被拒**（已实测）。
+- wgmma、setmaxnreg 等 sm_90a 专有指令必须放在 `#if defined(__CUDA_ARCH_FEAT_SM90_ALL)` 内：nvcc 13 `-arch=sm_90a` 会同时生成 compute_90 PTX，裸写会编译失败（规则 `sm90a-asm-unguarded`）。
 
 ## 硬规则
 1. 只修改本轮指令指定的解文件、该题 `notes.md`、`round_report.md`、`scratch/`。其他一律不动。
@@ -25,6 +26,11 @@
 | `python -m harness.preflight --file FILE --problem SLUG` | 写代码期间检查 schedule、lower 常量并编译当前草稿；可检查具名局部片段。 |
 | `python -m harness.local all --problem SLUG --file F` | （有 GPU 时）本地编译 + 与平台一致的正确性检查 + 九坤口径计时 |
 | `python -m harness.profile --nvtx-range harness_solution -- python -m harness.local once --problem SLUG --file F` | （有 GPU 时）ncu 两阶段摘要：瓶颈类别、SOL%、资源、前 3 个 stall 原因 |
+| `python -m harness.evolve check --file F` | 运行由失败沉淀下来的验证规则（error 会在上 GPU 前拦下候选；preflight 也会跑） |
+| `python -m harness.evolve show ID` | 查看一个保留下来的失败：原样 kernel、父代、diff、评测器原文 |
+| `python -m harness.experience retrieve --problem SLUG` | 经验图检索：当前父代的血缘、试过未保留的分支、分 shape 的条件经验、失败、跨题迁移（驱动每轮已自动附在 prompt 里） |
+| `python -m harness.probe run --contest C --problem SLUG` | （人在本机运行）一次 Run 探测平台编译产物是否含 sm_90a 特性，结果写入 `docs/knowledge/facts.json` |
+| `python -m harness.forge status --problem SLUG` | 里程碑进度：下一行决策、各阶段 Gate、M0 是否冻结（见 docs/FORGE.md） |
 | `harness/runlab/cuda_lab.cu` | Run 实验室模板：一次 Run 在真 H20 上测多个变体（主办方许可待确认，搜索循环不执行） |
 
 ## 怎么想（第一性原理）
@@ -32,6 +38,8 @@
 2. 读 `insights.md`（反思轮写的"证据 → 机制 → 排序假设"）和 `wins_traps.md`。编码轮从 insights 里选一条假设实现，并给出预测耗时；预测与实测的偏差会被统计，用来校正你对瓶颈的判断。
 3. 能借鉴成熟实现的结构（DeepGEMM、FlashAttention-3、CUTLASS 的 Hopper 设计思路）就借鉴，但代码必须自包含。
 4. 改动优先级：算法/精度方案 > 数据搬运（TMA、向量化、复用）> tensor core 路径（wgmma）> 流水线深度/tile > 启动参数。
-5. 写 warp 分工流水线时用 schedule v2（`docs/SCHEDULE_V2.md`）：声明角色、stage 和 buffer，同步协议由工具生成；不要手写 mbarrier / phase 位。
+5. prompt 里的「参考代际」是必须超越的版本，列出历代已验证的架构决策和适用条件（helped/hurt 的 shape）；这些决策可以推翻。「经验图检索」是实测记录，读源码和分 shape 结果再判断。`docs/knowledge/facts.json` 里 certified 的条目是平台探针实测的事实。
+6. prompt 出现「里程碑模式」时（ForgeKernel 架构优先课程，docs/FORGE.md）：本轮只实现给出的那一行决策，round_report 写 `milestone_decision:`；里程碑给的是决策和参数，硬件接口的写法查 `vendor/forgekernel/hw_kb/cutedsl/sm90/`。M0 冻结后不要改架构，需要改时在 conclusion_if_loss 写明理由，由 teacher 修订。
+7. 写 warp 分工流水线时用 schedule v2（`docs/SCHEDULE_V2.md`）：声明角色、stage 和 buffer，同步协议由工具生成；不要手写 mbarrier / phase 位。
 
 每轮的详细格式由驱动在指令里给出（模板：`harness/loop/round_prompt.md`）。整体设计见 `docs/ARCHITECTURE.md`、`docs/DUAL_TRACK.md`。

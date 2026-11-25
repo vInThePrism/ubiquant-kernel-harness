@@ -1,0 +1,27 @@
+# Suggested reference kernels (ORACLE) per contest problem. Paths are vendored ForgeKernel H100
+# kernels (CuTe DSL, Apache-2.0) unless noted. Problem statements are not fetched yet: confirm the
+# semantics before distilling, and record the source in problems/<slug>/notes.md (contest reuse rule).
+# `reference` = this repo's latest sealed generation (archive/references/<slug>/), ForgeKernel's
+# self-evolution chain: distill the next milestone from the kernel that beat the last one.
+
+[batch_invariant_gqa]
+oracle = ["vendor/forgekernel/kernels/attention/attn_fwd_gqa16/h100/gen2/kernel.py"]
+also = ["vendor/forgekernel/kernels/attention/gqa_paged_decode/h100/kernel.py"]
+note = "GQA forward, H100 gen2 (+15% vs FA4 on H100). Batch invariance (fixed reduction order independent of batch) is NOT in the oracle: M0 must add it."
+
+[sink_attention]
+oracle = ["vendor/forgekernel/kernels/attention/attn_fwd_gqa16/h100/gen2/kernel.py"]
+note = "Attention forward; attention sinks are NOT in the oracle (the sink-capable ForgeKernel kernel is B200-only and not vendored)."
+
+[fp8_moe]
+oracle = ["vendor/forgekernel/kernels/gemm/fp8_gemm/h100/kernel.py"]
+note = "FP8 GEMM main loop; MoE routing/grouping must be added. H20 FP8 tensor peak is far below H100: re-derive compute vs memory bound."
+
+[isa_indexer]
+oracle = []
+also = ["vendor/forgekernel/kernels/sparse_attention/dsa_score_recompute/h100/kernel.py"]
+note = "Possibly related to the DSA indexer/score path; decide after the statement is fetched."
+
+[swiglu_bwd]
+oracle = []
+note = "Elementwise; no architecture to distill. Optimize by roofline (vectorized, coalesced loads)."

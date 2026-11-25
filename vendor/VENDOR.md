@@ -14,6 +14,8 @@
 | `vendor/flashinfer-contest-skill/` | syhya/mlsys26-flashinfer-contest | `e82b04107dbd` | Apache-2.0 | `agent-assisted/skills/flashinfer-b200-contest-optimizer/`（SKILL.md、references/、scripts/extract_ncu_metrics.py、scripts/record_best_result.py） | ⬜ |
 | `vendor/autokernel-program/` | RightNow-AI/autokernel | `49302f8b0ec9` | MIT | `program.md`（循环规程与优化 playbook） | ⬜ |
 
+| `vendor/forgekernel/` | OpenBMB/ForgeKernel | `b2c8ae851` (2026-11-11) | Apache-2.0 | `milestone.py`、`resume/`、`loop/kb_lint.py`、`meta/`、`meta_milestone.md`、`docs/milestones-template.md`、`hw_kb/cutedsl/sm90/`、`kernels/**/h100/`、两个上游测试（清单见 `vendor/forgekernel/UPSTREAM.md`） | ✅ |
+
 只借思路、**不拷贝代码**：
 
 | 上游 | commit | 原因 |

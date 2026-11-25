@@ -32,7 +32,7 @@ REPO = Path(__file__).resolve().parents[2]
 ROUNDS_LOG = REPO / "archive" / "rounds.jsonl"
 MAX_WINS, MAX_TRAPS = 16, 16
 REPORT_KEYS = {"target_case", "falsifier", "mechanism", "hypothesis", "change_class", "from_insight", "predicted_total_us",
-               "conclusion_if_win", "conclusion_if_loss"}
+               "conclusion_if_win", "conclusion_if_loss", "milestone_decision"}
 
 
 @dataclass
@@ -45,6 +45,10 @@ class ProblemCfg:
     t_std_ms: float | None = None
     sanitizers: tuple[str, ...] = ()
     profile_memory: bool = False
+    evolve_agent: str | None = None   # draft a verifier rule from each novel failure (harness.evolve)
+    context_window: int = 200_000     # W in KOPE's B_k = max(0, W - S - G - R)
+    warm_cap: int = 3_000             # Q_w: graph-ranked same-operator experience (tokens)
+    cold_cap: int = 1_200             # Q_c: cross-operator transfer (tokens)
 
     @property
     def dir(self) -> Path:
@@ -159,6 +163,27 @@ def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCf
     if cfg.slug != "gemm-relu":
         inputs.append(Path("problems/gemm-relu/solution/solution").with_suffix(Path(cfg.solution).suffix))
     inputs.extend(path for path, _ in hits)
+    from harness.evolve.corpus import related
+    from .zoo import mechanisms
+    try:
+        _, sch = lower((seed or REPO / cfg.solution).read_text(), cfg.lang)
+    except (OSError, ValueError):
+        sch = None
+    tags = mechanisms(sch) if sch else set()
+    fs = forge_state()
+    milestone_block = fs.context(cfg.slug) if fs else None
+    if milestone_block:
+        prompt += "\n\n" + milestone_block
+        inputs.append(Path("problems") / cfg.slug / "milestone.md")
+    prompt += cross_run_context(cfg, seed or REPO / cfg.solution, tags, inputs_out := [], hot=prompt,
+                                query_extra=milestone_block or "")
+    inputs.extend(inputs_out)
+    fails = related(REPO, cfg.slug, tags)
+    if fails:
+        prompt += ("\n失败语料（保留的具体 kernel、父代和 diff；读源码与 diff，不要只看原因）：\n" + "\n".join(
+            f"- {f['path']}/ [{f['kind']}] {str(f['reason'])[:140]}" for f in fails))
+        for f in fails:
+            inputs.extend(p.relative_to(REPO) for p in (REPO / f["path"]).iterdir() if p.is_file())
     for directory in (REPO / "harness", cfg.dir / "spec"):
         inputs.extend(p.relative_to(REPO) for p in directory.rglob("*")
                       if p.is_file() and "__pycache__" not in p.parts)
@@ -180,6 +205,103 @@ def run_agent(agent: str, prompt: str, timeout_s: int, log: Path, cfg: ProblemCf
     return session(REPO, inputs, outputs, cmd, timeout_s, log,
                    overrides={cfg.solution: seed} if seed else {},
                    destinations=({cfg.solution: candidate, **(destinations or {})} if candidate else {}))
+
+
+def cross_run_context(cfg: ProblemCfg, parent: Path, tags: set, files: list, hot: str = "",
+                      target_case: str | None = None, query_extra: str = "") -> str:
+    """Reference generation (ForgeKernel-style) + experience-graph retrieval (KOPE-style), with the
+    concrete sources they cite added to the agent's workspace."""
+    import re
+    from harness import promote
+    from harness.experience import build as build_graph, retrieve
+    text = ""
+    ref = promote.context(REPO, cfg.slug)
+    if ref:
+        text += "\n\n" + ref
+        gens = promote.chain(REPO, cfg.slug)
+        files.append(Path(gens[-1]["kernel"]))
+    if cfg.warm_cap > 0 or cfg.cold_cap > 0:
+        from harness.experience import Budget, tokens
+        budget = Budget(window=cfg.context_window, warm_cap=cfg.warm_cap, cold_cap=cfg.cold_cap,
+                        system=Budget.system + sum(tokens(p.read_text()) for p in [REPO / "AGENTS.md"] if p.is_file()))
+        try:
+            rep = retrieve(build_graph(REPO, ROUNDS_LOG), operator=cfg.slug, lang=cfg.lang,
+                           incumbent_sha=hashlib.sha256(parent.read_bytes()).hexdigest(), tags=tags,
+                           hot_tokens=tokens(hot + text), budget=budget, target_case=target_case)
+        except (OSError, ValueError) as exc:
+            rep = {"text": f"(experience retrieval unavailable: {exc})", "cited": []}
+        if rep.get("feasible") is False:
+            text += f"\n\n(经验检索未注入：hot 负载 {rep['H']} tokens 超过知识预算 B_k={rep['B_k']})"
+        elif rep.get("text"):
+            text += "\n\n" + rep["text"]
+        for rel in rep.get("cited", []):
+            p = REPO / rel
+            files.extend(q.relative_to(REPO) for q in (p.iterdir() if p.is_dir() else [p]) if q.is_file())
+        # cold tier, remaining capacity: ForgeKernel's mechanism KB (pointers, H100-certified)
+        try:
+            from harness.forge import kb as forge_kb
+        except ImportError:
+            forge_kb = None
+        room = cfg.cold_cap - rep.get("cold_tokens", 0)
+        if forge_kb and room > 80 and rep.get("feasible", True):
+            inc = None
+            try:
+                inc = build_graph(REPO, ROUNDS_LOG).incumbent(cfg.slug, hashlib.sha256(parent.read_bytes()).hexdigest())
+            except (OSError, ValueError):
+                pass
+            terms = forge_kb.query_terms(" ".join(tags), " ".join(inc.diagnosis) if inc else "", query_extra)
+            kb_text, kb_files = forge_kb.retrieve(terms, room)
+            if kb_text:
+                text += "\n\n" + kb_text
+                files.extend(Path(p) for p in kb_files)
+    facts = REPO / "docs/knowledge/facts.json"
+    if facts.is_file():
+        files.append(facts.relative_to(REPO))
+    return text
+
+
+def forge_state():
+    """harness.forge.state, or None when vendor/forgekernel is absent (milestone mode then stays off)."""
+    try:
+        from harness.forge import state
+        return state
+    except ImportError:
+        return None
+
+
+def m0_frozen_reason(cfg: ProblemCfg, schedule) -> str | None:
+    fs = forge_state()
+    try:
+        return fs.check_frozen(cfg.slug, schedule) if fs else None
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def record_case(cfg: ProblemCfg, row: dict) -> None:
+    """KOPE memory update U(M, s, a, y): one Case + Journal entry per attempt, failures included."""
+    from harness.experience import record_round
+    try:
+        record_round(REPO, dict(row, slug=cfg.slug, lang=cfg.lang), ROUNDS_LOG)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"[experience] case not recorded: {exc}", file=sys.stderr)
+
+
+def rule_findings(cfg: ProblemCfg, candidate: Path, schedule) -> list[dict]:
+    """Active verifier rules (harness/rules/active) on the lowered candidate."""
+    from harness import rules
+    try:
+        return rules.run(candidate.read_text(), cfg.lang, (schedule or {}).get("plan"))
+    except Exception as exc:  # noqa: BLE001 - a broken rule must not stop the search
+        return [dict(rule="harness", severity="warning", line=0, message=f"rule engine failed: {exc}")]
+
+
+def record_failure(cfg: ProblemCfg, rec: dict, candidate: Path, parent: Path | None, schedule):
+    """Keep the concrete failing kernel (+ parent and diff) in archive/failures."""
+    from harness.evolve.corpus import record
+    try:
+        return record(REPO, cfg, rec, candidate, parent, schedule=schedule)
+    except OSError:
+        return None
 
 
 def _json_tail(stdout: str) -> dict | None:
@@ -363,10 +485,15 @@ def baseline(cfg: ProblemCfg, mode: str, st: State) -> None:
     row["feedback"] = feedback
     row["local_cases"] = compact_cases(res.get("local_cases", res.get("cases") if mode == "local" else []))
     row["cases"] = compact_cases(row.get("cases"))
+    if row["decision"] == "keep":
+        from harness.promote import chain, promote
+        if not any(g.get("scope") == st.scope for g in chain(REPO, cfg.slug)):
+            row["reference"] = promote(REPO, cfg, row, archive / (ts + sol.suffix), schedule)
     st.recent.append(row)
     ROUNDS_LOG.parent.mkdir(exist_ok=True, parents=True)
     with ROUNDS_LOG.open("a") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    record_case(cfg, row)
     profile = cfg.dir / "scratch/profile_best.txt"
     profile.parent.mkdir(exist_ok=True)
     profile.write_text(feedback)
@@ -404,6 +531,11 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
     if proposal is None:
         branch = choose_parent(st.recent, incumbent, archive, sol.suffix, branch_every)
         seed = branch[1] if branch else sol
+        fs = forge_state()
+        mbranch = fs.load(cfg.slug).get("branch") if fs else None
+        if mbranch and (REPO / mbranch).is_file():   # ForgeKernel: the student keeps building on its milestone tree
+            branch, seed = None, REPO / mbranch
+            prompt += f"\n本轮从里程碑分支 {mbranch} 继续（正确但尚未快过当前最优），工作区解已载入该版本。\n"
         parent_sha = hashlib.sha256(seed.read_bytes()).hexdigest()
         if branch:
             row = branch[0]
@@ -417,6 +549,8 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
         ts, candidate, seed, rc, report = proposal
         parent_sha = hashlib.sha256(seed.read_bytes()).hexdigest()
     rec: dict[str, Any] = {"ts": ts, "slug": cfg.slug, "agent": agent, "agent_rc": rc, **report}
+    if report.get("milestone_decision"):
+        rec["decision_id"] = report["milestone_decision"]
 
     schedule = None
     schedule_error = None
@@ -445,6 +579,8 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
         if any(row.get("status") == "Schedule Error" and row.get("reason") == schedule_error for row in st.recent):
             from .reducer import archive as save_regression
             rec["regression"] = save_regression(REPO, cfg, candidate, schedule_error)
+    elif (frozen := m0_frozen_reason(cfg, schedule)):
+        rec.update(decision="invalid", status="M0 Frozen", reason=frozen)
     elif not valid_prediction(report.get("predicted_total_us")):
         rec.update(decision="invalid", reason="missing finite positive prediction")
     elif not candidate.exists() or rec["candidate_sha"] == incumbent:
@@ -454,8 +590,15 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
         rec.update(decision="duplicate", reason="source already measured in this evaluation scope")
     else:
         lr = lint_file(cfg, candidate)
+        findings = rule_findings(cfg, candidate, schedule) if lr.get("ok") else []
+        if findings:
+            rec["rule_findings"] = findings
+        errors = [f for f in findings if f["severity"] == "error"]
         if not lr.get("ok"):
             rec.update(decision="invalid", reason="lint", lint=lr.get("violations"))
+        elif errors:
+            rec.update(decision="invalid", status="Rule Error",
+                       reason=f"{errors[0]['rule']}: line {errors[0]['line']}: {errors[0]['message']}")
         else:
             observations = []
             res = evaluate(cfg, candidate, eval_mode, st, margin, observations)
@@ -470,8 +613,30 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
                 res, res.get("paired_reference_us", st.best_total_us), margin)
             if rec["decision"] == "invalid" and not rec.get("reason"):
                 rec["reason"] = res.get("status")
+            if findings:
+                rec["feedback"] += "\nrule warnings (static, unproven): " + "; ".join(
+                    f"{f['rule']} line {f['line']}: {f['message'][:160]}" for f in findings[:4])
+
+    fs = forge_state()
+    try:
+        if fs and (progress := fs.record(cfg.slug, rec, candidate, schedule)):
+            rec["milestone"] = progress
+    except (OSError, ValueError, KeyError) as exc:
+        rec["milestone"] = {"error": str(exc)}
+    failure = record_failure(cfg, rec, candidate, seed, schedule)
+    if failure:
+        rec["failure"], rec["failure_novel"] = failure
+        if cfg.evolve_agent and failure[1]:
+            from harness.evolve.propose import run as propose_rule
+            failure_id = f"{cfg.slug}/{rec['ts']}"
+            tpl = tomllib.loads((REPO / "harness/loop/agents.toml").read_text())[cfg.evolve_agent]["cmd"]
+            state = propose_rule(REPO, failure_id, tpl, timeout_s,
+                                 REPO / "logs" / f"evolve-{cfg.slug}-{rec['ts']}.log")
+            rec["tool_proposal"] = {k: state.get(k) for k in ("state", "rule_id", "gate_error", "detail")}
 
     if rec["decision"] == "keep":
+        from harness.promote import promote
+        rec["reference"] = promote(REPO, cfg, rec, candidate, schedule)
         shutil.copyfile(candidate, sol)
         st.best_local_us = rec.get("local_total_us")
         (cfg.dir / "scratch").mkdir(exist_ok=True)
@@ -490,4 +655,5 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
     ROUNDS_LOG.parent.mkdir(parents=True, exist_ok=True)
     with ROUNDS_LOG.open("a") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    record_case(cfg, rec)
     return rec

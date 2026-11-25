@@ -6,6 +6,12 @@ from harness.sol.problems import REGISTRY
 from harness.sol.specs import H20
 
 
+# Counter families surfaced in child-minus-parent lines. occupancy/shared_mem/waves explain the common
+# "fewer stalls but slower" outcome of deeper pipelines (more smem per CTA -> fewer resident CTAs).
+DELTA_TERMS = ("register", "dram__bytes", "stall", "local_ld", "duration", "occupancy", "shared_mem", "waves",
+               "warps_active")
+
+
 def task_contract(cfg):
     files = [cfg.dir / "local.py", cfg.dir / "problem.toml", *sorted((cfg.dir / "spec").rglob("*"))]
     return {"problem": cfg.slug, "contest": cfg.contest, "reference_files": {
@@ -41,6 +47,14 @@ def collect_feedback(cfg, source, schedule, observations, mode, profile_fn, prev
         profile.update(case=case["name"], case_index=index, device=env.get("device"), uuid=env.get("uuid"), source_sha=sha)
     result = dict(source_sha=sha, task=task_contract(cfg), schedule=schedule, compiler=compiler, profile=profile,
                   sanitizers=local.get("sanitizers", []))
+    if parent_source and schedule:
+        from harness.schedule import ScheduleError, lower, schedule_delta
+        try:
+            _, parent_schedule = lower(parent_source.read_text(), cfg.lang)
+        except (OSError, ValueError, ScheduleError):
+            parent_schedule = None
+        if delta := schedule_delta(parent_schedule, schedule):
+            result["schedule_delta"] = delta
     if parent_source and profile.get("status") == "collected":
         parent = profile_fn(cfg, parent_source, index, case)
         parent.update(source_sha=hashlib.sha256(parent_source.read_bytes()).hexdigest(), case=case["name"])
@@ -114,10 +128,13 @@ def compact(feedback):
             lines.append(f"executed opcodes on this launch: {executed}")
         for finding in launch["hypotheses"][:2]:
             lines.append(f"{finding['observed']} → {finding['hypothesis']}. Alternative: {finding['alternative']}. Test: {finding['experiment']}")
+    if feedback.get("schedule_delta"):
+        lines.append("schedule child vs parent: " + ", ".join(
+            f"{k} {v[0]}→{v[1]}" for k, v in feedback["schedule_delta"].items()))
     for symbol, delta in list(feedback.get("build_deltas", {}).items())[:3]:
         lines.append(f"ptxas child minus parent {symbol[:60]} {delta}")
     for pair in feedback.get("launch_deltas", [])[:3]:
         relevant = {k: round(v, 3) for k, v in pair["delta"].items()
-                    if any(term in k for term in ("register", "dram__bytes", "stall", "local_ld", "duration"))}
+                    if any(term in k for term in DELTA_TERMS)}
         lines.append(f"child minus parent {pair['kernel'][:60]} {relevant}")
     return "\n".join(lines)

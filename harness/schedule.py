@@ -247,3 +247,42 @@ def lower(source, lang, *, required=False):
                                                      "dynamic_smem_bytes")} for k, p in info["pipelines"].items()},
                     named_barriers=info["named_barriers"], advisories=info["advisories"])
     return "".join(lines[:params + 1] + generated + lines[end:]), meta
+
+
+def residency(meta):
+    """Static upper bounds on resident CTAs per SM implied by a lowered schedule (no register term)."""
+    threads = meta["threads_per_cta"]
+    smem = meta.get("total_shared_bytes", meta["declared_shared_bytes"])
+    by_smem = SMEM_PER_SM // (smem + SMEM_RESERVED_PER_CTA) if smem else 32
+    return {"smem_bytes": smem, "ctas_by_smem": by_smem, "ctas_by_threads": 2048 // threads,
+            "ctas_bound": min(32, by_smem, 2048 // threads)}
+
+
+def schedule_delta(parent, child):
+    """Changed schedule facts, parent -> child, as {field: [before, after]}. Works without a GPU."""
+    out = {}
+    if not parent or not child:
+        return out
+    a, b = residency(parent), residency(child)
+    for key in ("smem_bytes", "ctas_by_smem", "ctas_by_threads", "ctas_bound"):
+        if a[key] != b[key]:
+            out[key] = [a[key], b[key]]
+    if parent["threads_per_cta"] != child["threads_per_cta"]:
+        out["threads_per_cta"] = [parent["threads_per_cta"], child["threads_per_cta"]]
+    for key in ("tile", "block"):
+        if parent["plan"][key] != child["plan"][key]:
+            out[key] = [parent["plan"][key], child["plan"][key]]
+    pa, pb = parent.get("pipelines", {}), child.get("pipelines", {})
+    for name in sorted(pa.keys() | pb.keys()):
+        x, y = pa.get(name, {}), pb.get(name, {})
+        for key in ("stages", "bytes_per_stage", "copy"):
+            if x.get(key) != y.get(key):
+                out[f"pipeline.{name}.{key}"] = [x.get(key), y.get(key)]
+    ra, rb = parent.get("roles"), child.get("roles")
+    if ra != rb and (ra or rb):
+        out["roles"] = [ra, rb]
+    sa = [x["suggested_min_stages"] for x in parent.get("advisories", [])]
+    sb = [x["suggested_min_stages"] for x in child.get("advisories", [])]
+    if sa != sb:
+        out["latency_advisories"] = [sa, sb]
+    return out

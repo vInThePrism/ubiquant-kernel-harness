@@ -30,6 +30,8 @@
 
 ## 静态检查
 - `python -m harness.lint --lang {lang} {solution}`：平台等价静态检查，error 必须清零
+- preflight 输出的 `rules` 来自 `harness/rules/active`（从真实失败沉淀出的检查）。error 必须修；warning 要么修，要么在 round_report 的 mechanism 里说明为什么这里不成立。
+- prompt 末尾若列出"失败语料"，先读其中的 kernel 和 diff.patch，避免重复同一种错误。
 
 ## 结束前必须
 1. 只修改 `{solution}`（以及 `{problem_dir}/notes.md`、`{problem_dir}/round_report.md`）。
@@ -45,6 +47,7 @@ from_insight: <选用的假设编号，如 H1；未选则写 none 并说明原�
 predicted_total_us: <你预测的总时间（μs），只写数字>
 conclusion_if_win: <一句话>
 conclusion_if_loss: <一句话>
+milestone_decision: <仅里程碑模式：本轮实现的决策 id，如 D0.1；否则省略>
 ```
 然后退出。不要提交 git，不要调用平台；评测和保留/回滚由驱动决定。
 
