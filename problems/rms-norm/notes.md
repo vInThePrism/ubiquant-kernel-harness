@@ -114,3 +114,136 @@
 - N=8192/16384/generic unchanged (block_sum now templated on THREADS=256, same codegen expected).
 - Basis: r5 showed #0 -0.64 us with 32-thread/1-row mapping; #1 independent-row mapping gave nothing, so only thread count swept.
 - Predict #0 -0.6, #1 -0.1, total ~87.5 A-track. Gain may fall below 0.53 us gate; lint clean, no local GPU.
+
+## 待人类确认：本轮收益门槛与剩余空间冲突
+- 本轮要求只实现预期节省至少 1.0 us 的改动，但所附逐例剩余空间合计仅 0.85 us。
+- insights H1 已在 r3 扫描持平；H2 已由 r6 保留，case 0 只剩约 0.06 us。
+- case 1 剩余约 0.78 us；现有记录不支持其单独提供至少 1.0 us 收益。
+- 没有足够证据提出符合门槛的新结构；不重复已失败扫描，不修改冠军解，不虚报预测。
+- 待确认：允许低于 1.0 us 的结构探索，还是结束本题搜索；本轮依歧义规则退出。
+
+## Current round: N=4096 persistent grid + next-row register prefetch
+- rms_norm_persistent_kernel<4096,T>: grid=min(B, SMs*kCtasPerSm4096), grid-stride rows, loads of row+stride issued before reduce/store of row.
+- warp_sums double-buffered by parity (no extra barrier). kCtasPerSm4096=0 keeps parent path as in-sweep control.
+- Sweep kThreads4096 128,256,512 x kCtasPerSm4096 0,2,4,8 = 12 combos. Other N unchanged.
+- Predict #1 -0.3 us (below 1.0 us ask; remaining room is only 0.78 us). lint/preflight clean.
+
+## 待人类确认：本轮仍无满足收益门槛的证据
+- 本轮要求预期收益至少 1.0 us，但所附剩余空间合计仅约 0.85 us。
+- H1 已扫描持平；H2 已实现，r9 预取目标例仅快约 0.06 us，不支持微秒级收益预测。
+- 按歧义规则保留 solution.cu，不重复实验、不新增参数、不虚报预测。
+- 待确认：降低结构探索的预期收益门槛，或结束本题搜索。
+
+## Current round: global cache-policy sweep on all specialized paths
+- load_vec/store_vec helpers; kLoadPolicy @sweep 1,2,0 (cs / nc.L1::no_allocate / default), kStorePolicy @sweep 1,0.
+- Re-sweep kWarpsPerCta1024 2,1 and kThreads4096 256,128 -> 24 combos; (0,0,1,128) = exact parent control.
+- Applies to N=1024/4096/8192/16384 kernels; generic unchanged. Math order unchanged -> bitwise-identical numerics.
+- r2 only tested .cs store on 8192 (tie); load-side policy and #1 never tested. Sweep is near-free.
+- Predict #1 -0.2 us, likely tie overall; if loss, conclude problem is at measured floor and stop. lint/preflight clean.
+
+## Current round: vLLM transplant with shared row retention
+- Source: vllm-project/vllm 5b5b371e32 layernorm_kernels.cu; Apache-2.0 attribution retained.
+- N=4096/8192/16384: grid=B, one CTA per row, vector reduction then normalized write.
+- Preserve two traversals; stage full row in shared memory to avoid the reference's second global read.
+- Threads @sweep 128,256,512; vector width @sweep 1,2,4; defaults 256/4 match reference.
+- First barrier publishes row and warp sums; second publishes thread0's scale. No async protocol.
+- N=16384 opts in to 64 KiB dynamic shared memory; capacity/extra shared traffic may regress.
+- N=1024 retains warp kernel; unaligned pointers and non-multiple-of-four tails use scalar fallback.
+- Predict same-run A total 86.1 us, deltas #0 0/#1 -0.1/#2 -0.6/#3 -0.4; low-confidence structural estimate.
+- lint violations=[]; preflight checked, rules=[]; CUDA compilation/correctness/timing left to remote driver.
+
+## 待人类确认：本轮结构探索收益门槛
+- 本轮仅允许预期节省至少 1.0 us；所附同流量实测下限合计仅余约 0.85 us。
+- H1 的 TMA 双缓冲尚未被直接证伪，但 r9 寄存器预取持平、r12 shared 暂存变慢，不能据此诚实预测至少 1.0 us 收益。
+- H2 已有平台 cache-policy 反例，H3 预期仅 0.2–0.5 us，均不满足门槛。
+- 保留冠军 solution.cu；待确认是否允许低于 1.0 us 的 H1 结构探索，或结束本题搜索。
+
+## 待人类确认：本轮未找到满足收益门槛的候选
+- 要求预期节省至少 1.0 us，而所附同流量实测剩余空间合计约 0.85 us。
+- H1 TMA 双缓冲尚未直接验证；r9 寄存器预取持平、r12 shared 暂存变慢，不足以支持至少 1.0 us 的诚实预测。
+- H2 有平台回退证据；H3 预期仅 0.2–0.5 us，均不满足本轮门槛。
+- 保留冠军代码，不新增扫描参数；待确认降低结构探索门槛或结束本题搜索。
+
+## 待人类确认：第 15 轮 insights 与收益门槛冲突
+- H1 预期仅 0–0.5 us，H2 合计仅 0–0.5 us；均不支持本轮要求的 ≥1.0 us 预测。
+- copy 时间只作先验，不据此断言硬下限；目前没有支持更大收益的新同次测量或硬件证据。
+- 保留冠军 solution.cu，不重复原样性能实验；待确认降低探索门槛或结束搜索。
+- lint 通过，violations=[]；preflight checked，rules=[]。
+
+## 待人类确认：本轮 ≥1.0 us 门槛仍无证据支持
+- 最新 insights H1/H2 各仅支持 0–0.5 us 探索收益，H3 直接收益为零。
+- copy 时间仅为先验；没有新同次测量或计数器支持 ≥1.0 us 结构收益。
+- 按歧义退出规则保留冠军，不生成原样性能候选，不虚报收益。
+- 待确认：允许低于 1.0 us 的 H1 结构探索，或结束本题搜索。
+ 
+## 待人类确认：本轮候选选择受收益门槛阻塞
+- H1 的 -1 至 +4 us 是低置信度变化范围，不能把最乐观端点当作期望收益。
+- H2 预计节省 0–0.5 us；H3 需要本轮禁止使用的远程诊断工具。
+- 无新增证据支持预期节省 ≥1.0 us；不修改冠军解，不生成原样性能候选。
+- 待确认：降低探索收益门槛，或结束本题搜索；拷贝时间不作为不可突破的硬下限。
+- 本轮 lint violations=[]；preflight checked，rules=[]；未编译或计时。
+
+## 待人类确认：本轮探索收益与强制门槛不匹配
+- H1 分组归约预计仅节省 0–0.5 us；H2 同量级，H3 无直接收益。
+- 无新增同次测量或硬件证据支持 ≥1.0 us；保留冠军，不生成原样候选。
+- 待确认：允许低于 1.0 us 的 H1 探索，或结束搜索。
+- lint violations=[]；preflight checked，rules=[]；未调用平台。
+
+## 待人类确认：本轮收益门槛仍与证据不匹配
+- H1/H2 各仅支持 0–0.5 us 探索收益；没有新证据支持至少 1.0 us。
+- #1 当前为 128 线程单行 CTA；分组多行可能减少同步，但收益尚未验证。
+- copy 下限仅作先验，不据此证明不存在更快结构。
+- 保留冠军代码，不重复原样性能实验；报告预测改善为零。
+- 待确认：降低探索收益门槛，或结束本题搜索。
+
+## 待人类确认：第 20 轮 H1 与收益门槛冲突
+- 最新 H1 变化范围为 -1 至 +4 us 且收益置信度低，不能据其最乐观端点宣称预期节省至少 1.0 us。
+- H2 预期节省 0–0.5 us；H3 所需计数器工具本轮不可用。
+- 保留冠军 solution.cu；不把无 spill 或拷贝时间单独当作结构已最优的证据。
+- 待确认：允许低于 1.0 us 的 H1 结构探索，或结束本题搜索。
+
+## 待人类确认：本轮结构探索门槛未获证据支持
+- H1 的 -1 至 +4 us 为低置信度变化范围，不支持期望节省 ≥1.0 us。
+- H2 期望仅节省 0–0.5 us；H3 为诊断，没有直接收益。
+- 未出现新的同次资源或计时证据；保留冠军解，不生成原样性能候选。
+- 待确认：降低结构探索收益门槛，或结束本题搜索。
+- lint violations=[]；preflight checked，rules=[]；未编译或计时。
+## 待人类确认：当前轮收益门槛冲突
+- H1 的 -1 至 +4 us 为低置信度变化范围，不能据其端点推导期望节省 ≥1.0 us。
+- H2 预计仅省 0–0.5 us；H3 是诊断，本轮没有新增计数器证据。
+- 按歧义退出规则保留冠军，未实施候选；不应将本轮当作结构性能反例或原样候选送测。
+- 待确认降低探索门槛或结束搜索；未将同流量拷贝时间视为硬下限。
+- lint violations=[]；preflight status=checked、rules=[]；未编译、计时或调用平台。
+
+## 本轮 H1：仅 N=16384 分段共享暂存
+- 保留 #0/#1/#2；#3 全局 float4 单读单写，64 KiB 动态共享暂存后输出。
+- 扫描线程64/128/256/512与每段1/2/4/8个float4，共16组；全部整除行宽。
+- block_sum 的 CTA barrier 发布暂存及归约结果，无异步协议、无缓冲覆盖。
+- 预计 A 轨87.2→86.8 us（#3 -0.4 us），低置信度；共享容量与额外读写可能导致回退。
+- lint 无 error；preflight --check-only checked、rules=[]；远端负责实际编译、正确性和计时。
+
+## 换写法轮：N=8192 三变体（screen #2）
+- 0=冠军寄存器单读；1=flashinfer 式两遍 L2 重读（线程 128–1024）；2=持久 CTA 双行寄存器预取（线程 256/512，每 SM 2/4/8 CTA）。
+- 变体 2 warp_sums 奇偶双缓冲，每线程自行累加各 warp 部分和，单次 barrier/行。
+- 其他分派不变；lint violations=[]；预测 #2 -0.5 us，低置信度。
+
+## 换写法轮：N=8192 CTA 数据驻留对照
+- 0=库 r510000_v1 flashinfer 两遍；1=CUTLASS 整行寄存器加载/XOR CTA归约；2=CUTLASS归约+QuACK/H1共享暂存重读。
+- 仅改 N=8192；原短行、16384、通用兜底保留；FP32平方和、mean后加1e-5、float4归一化输出。
+- variant/threads/unroll 各3值，共27组合交驱动；寄存器数组循环全展开，避免动态数组寻址。
+- 共享版32 KiB，归约barrier发布暂存和归约结果，无异步协议或buffer覆盖。
+- 预计同次A轨87.2→86.9 us，仅#2 -0.3 us，低置信度；16384已有回退，不能预设8192获益。
+- lint violations=[]；preflight --check-only checked、rules=[]；编译、数值和计时待远端。
+
+## 换写法轮：N=8192 TMA bulk 异步环（screen #2）
+- 0=冠军寄存器单读；1=持久 CTA + cp.async.bulk 整行预取环（2/3/4 级）+ 寄存器写出；2=同 1 + 原地缩放后 bulk store。
+- 每 SM CTA 数 1/2/4，按 occupancy 截断，避免持久调度失衡。
+- 变体 2 覆盖 buffer 前 wait_group.read 1；退出前 wait_group 0。warp_sums 奇偶双缓冲。
+- 其他分派不变；lint violations=[]，preflight rules=[]；预测 #2 -0.3 us，低置信度。
+
+## 本轮 H2：4096 独立线程组多行 CTA
+- 仅改#1；每行32/64/128线程，每CTA 1/2/4/8行，12组合交H20扫描。
+- 寄存器float4单读单写；多warp组一次barrier发布部分和，各warp自行重算行总和；单warp组无barrier。
+- 所有尾行线程参与同步，仅有效行访问全局内存；共享存储不复用。
+- 预计A轨87.2→86.9 us，#1 -0.3 us，低置信度；寄存器增长可能回退。
+- lint violations=[]；preflight --check-only checked、rules=[]；远端负责实际编译、正确性及计时。
