@@ -2,7 +2,27 @@
 
 namespace {
 constexpr unsigned Threads = 256;
-constexpr size_t WindowBytes = 64u << 20;
+// 0=__ldcg, 1=__ldcs, 2=__ldg, 3=ld.global.nc.L1::no_allocate
+constexpr int LoadMode = 0; // swept 1,2,3,0 -> 0
+// 0=default store, 1=__stcs (evict-first streaming)
+constexpr int StoreMode = 1; // swept 0,1 -> 1
+constexpr unsigned BigVectors = 4; // swept 2,8,4 -> 4
+
+__device__ __forceinline__ float4 load4(const float4* p) {
+    if constexpr (LoadMode == 1) return __ldcs(p);
+    else if constexpr (LoadMode == 2) return __ldg(p);
+    else if constexpr (LoadMode == 3) {
+        float4 v;
+        asm volatile("ld.global.nc.L1::no_allocate.v4.f32 {%0,%1,%2,%3}, [%4];"
+                     : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w) : "l"(p));
+        return v;
+    } else return __ldcg(p);
+}
+
+__device__ __forceinline__ void store4(float4* p, float4 v) {
+    if constexpr (StoreMode == 1) __stcs(p, v);
+    else *p = v;
+}
 
 __device__ __forceinline__ float selu(float x) {
     constexpr float scale = 1.0507009873554805f;
@@ -41,12 +61,12 @@ __global__ void selu_tiles(const float4* input, float4* output) {
     float4 values[Vectors];
     #pragma unroll
     for (unsigned j = 0; j < Vectors; ++j)
-        values[j] = __ldcg(input + i + j * Threads);
+        values[j] = load4(input + i + j * Threads);
     #pragma unroll
     for (unsigned j = 0; j < Vectors; ++j) {
         const float4 v = values[j];
         const float4 y = make_float4(activate<UseExp2>(v.x), activate<UseExp2>(v.y), activate<UseExp2>(v.z), activate<UseExp2>(v.w));
-        output[i + j * Threads] = y;
+        store4(output + i + j * Threads, y);
     }
 }
 
@@ -67,25 +87,8 @@ void run_tiled(const float* input, float* output, size_t count) {
         auto* dst = reinterpret_cast<float4*>(output);
         const unsigned blocks = static_cast<unsigned>(tiles);
         const size_t bulk = tiles * Tile;
-        cudaLaunchAttribute attr{};
-        attr.id = cudaLaunchAttributeAccessPolicyWindow;
-        auto& window = attr.val.accessPolicyWindow;
-        window.base_ptr = dst;
-        window.num_bytes = bulk * sizeof(float) < WindowBytes ? bulk * sizeof(float) : WindowBytes;
-        window.hitRatio = 1.0f;
-        window.hitProp = cudaAccessPropertyPersisting;
-        window.missProp = cudaAccessPropertyNormal;
-        cudaLaunchConfig_t config{};
-        config.gridDim = dim3(blocks);
-        config.blockDim = dim3(Threads);
-        config.attrs = &attr;
-        config.numAttrs = 1;
-        const cudaError_t launch_status = cudaLaunchKernelEx(&config, selu_tiles<Vectors, RotationMiB, UseExp2>, src, dst);
-        if (launch_status == cudaErrorInvalidValue || launch_status == cudaErrorNotSupported ||
-            launch_status == cudaErrorInvalidConfiguration) {
-            (void)cudaGetLastError();
-            selu_tiles<Vectors, RotationMiB, UseExp2><<<blocks, Threads>>>(src, dst);
-        }
+        // Plain launch: no persisting L2 window on the streamed output.
+        selu_tiles<Vectors, RotationMiB, UseExp2><<<blocks, Threads>>>(src, dst);
         count -= bulk;
         if (!count) return;
         input += bulk;
@@ -105,7 +108,7 @@ extern "C" void solution(const float* input, float* output, size_t n, size_t m) 
     else if (count == 4096u * 7168u)
         run_tiled<2, 32, true>(input, output, count);
     else if (count == 8192u * 8192u)
-        run_tiled<4, 32, false>(input, output, count);
+        run_tiled<BigVectors, 32, false>(input, output, count);
     else
         run_tiled<2, 32, false>(input, output, count);
 }
