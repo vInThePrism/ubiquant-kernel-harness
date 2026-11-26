@@ -80,3 +80,12 @@
 - screen_case_index=0；预测 #0 官方6.91→5.91 μs，总计529.30→528.30 μs；A 轨预测540.1→539.1 μs。
 - 瓶颈机制未有计数器证据；若32/64均不快于16，停止外推行段收益。语义和七例分派人工核对见报告。
 - lint violations=[]；preflight --check-only checked、rules=[]；本机未编译或 GPU 测试。
+
+## 本轮：H1 向 #6 的普通 CTA 向量化迁移
+- 仅 width=256,inner=2500 的16B对齐分派；kFirstDimCols @sweep 8,16,32，Pack=Cols/8，行段32/64/128 B。
+- 保留128线程、16行组和384网格；有效CTA313/157/79，活值16/32/64。未对齐保持原版。
+- inner=2500可整除4，末tile最后合法float4为2496–2499；不混列、不越界，稳定FP32算法与共享同步不变。
+- 选择H1后续迁移建议：#0的A轨向量化有小幅正向证据；不重复已失败的#2 cluster/#3整slab/#4 bulk store。
+- screen_case_index=6；预测#6官方6.98→6.38 μs，总计528.74→528.14 μs，A轨8.48→7.88 μs；其余六例Δ0。
+- 无计数器，指令发射/行局部性是假设；固定开销、CTA并发减少与寄存器增长是替代解释，若16/32均不快于8则停止迁移。
+- lint ok=true、violations=[]；preflight --check-only checked、rules=[]。未编译或GPU测试；逐例预测和语义核对见报告。

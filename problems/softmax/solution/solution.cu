@@ -3,6 +3,7 @@
 namespace {
 
 constexpr int kSmallStridedCols = 64; // swept 16,32,64 -> 64
+constexpr int kFirstDimCols = 16; // swept 8,16,32 -> 16
 
 __device__ __forceinline__ float negative_infinity() {
     return __int_as_float(0xff800000);
@@ -310,7 +311,14 @@ __global__ void device_shape(const float* input, float* output, const size_t* sh
             if ((alignment & 15) == 0) return strided_grid<128, 128, 64, 8, 4>(input, output, outer);
             return strided_grid<128, 128, 32, 4, 1>(input, output, outer);
         }
-        if (width == 256 && inner == 2500) return strided_grid<256, 2500, 8, 16, 1>(input, output, outer);
+        if (width == 256 && inner == 2500) {
+            // 2500 is divisible by four: every guarded pack, including the
+            // final partial column tile, lies entirely inside its row.
+            if ((alignment & 15) == 0)
+                return strided_grid<256, 2500, kFirstDimCols, 16,
+                                    kFirstDimCols / 8>(input, output, outer);
+            return strided_grid<256, 2500, 8, 16, 1>(input, output, outer);
+        }
     }
 
     const size_t rows = outer * inner;
