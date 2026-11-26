@@ -89,3 +89,52 @@
 - screen_case_index=6；预测#6官方6.98→6.38 μs，总计528.74→528.14 μs，A轨8.48→7.88 μs；其余六例Δ0。
 - 无计数器，指令发射/行局部性是假设；固定开销、CTA并发减少与寄存器增长是替代解释，若16/32均不快于8则停止迁移。
 - lint ok=true、violations=[]；preflight --check-only checked、rules=[]。未编译或GPU测试；逐例预测和语义核对见报告。
+
+## 本轮：#2 列块错相的循环行遍历
+- H1加宽/cluster已失败，改检验insights的替代解释：4KB行跨步可能造成DRAM bank/channel冲突，无计数器证据。
+- 只对#2对齐分派启用：row=(row_group+step*32*stride+column_tile*skew)%1024；load/store使用同一映射。
+- kWideRowSkew @sweep 0,32,128,256；kWideRowStride @sweep 1,3,5,7，共16组，包含原始顺序。
+- 保持16列、32行组、float2、256线程、512网格和64活值；不增加共享内存或同步。
+- stride为奇数，32个step构成置换；skew为32倍数，所有行组仍完整覆盖1024行，每列归约集合不变。
+- FP32稳定max/exp/sum保留，仅累加顺序变化；其他六例默认映射等价原版，未对齐路径保持原顺序。
+- screen_case_index=2；预测A轨31.07→27.57μs，总539.30→535.80μs；官方总526.77→523.27μs。
+- 若所有错相组合均不能省3.2μs，则该访问相位假设不足以支持继续优化。
+- lint ok=true、violations=[]；preflight checked、rules=[]；本机未编译或GPU测试。
+
+## 本轮：#2 整 line 行段（32 列 float4）
+- 仅 width=inner=1024 且 16B 对齐：strided_grid<1024,1024,kWideCols,32,kWideCols/8,Stream>；8B 对齐仍走原 16 列 float2。
+- kWideCols @sweep 16,32（16 = 原版），kWideStream @sweep 0,1（ldcg/stcs）；共 4 组。
+- 32 列：每线程 128 个活值，每 SM 1 个 CTA，在途 128 KB（与原来每 SM 2 个 CTA 相同），tiles 256。无 cluster、无新增同步。
+- 依据：r2 行置换 +19 μs，说明 DRAM 局部性敏感；64 B 只占半条 L2 line。若 32 列不快 ≥1.5 μs，停止调列宽。
+- lint violations=[]；preflight rules=[]；本机未编译、未上 GPU。
+
+## 本轮：#2 统计后 L2 重读
+- H1/H2/H3 均已有失败记录，采用 wins_traps 的两遍 L2 重读建议。
+- 仅 #2 的8B对齐路径：统计后不保留指数数组，重读 float2 并即时 exp/归一化写出。
+- 保持16列、32行组、512×256 launch和行映射；不引入异步流水线。
+- kWideStatsUnroll 扫8/16/32，kWideWriteUnroll 扫1/2/4/8，共12组。
+- 假设减少跨sum同步的活值；额外L2/HBM流量、exp及小展开spill可能抵消收益。
+- A轨预测539.3→536.0 μs，#2减少3.3 μs；官方口径526.77→523.47 μs。
+- 与#0共用kernel，留空screen_case_index并检查全套间接寄存器影响。
+- 保留稳定FP32 max/exp/sum及全部地址覆盖；其他六例数学路径不变。
+- lint ok=true, violations=[]；preflight checked, rules=[]；未编译或GPU测试。
+
+## 本轮：#2 整行连续两阶段（协作启动 + 网格屏障）
+- 仅改 16B 对齐的 width=inner=1024 分派：每个 CTA 读 R 行 × 1024 列，每行 4KB 连续（256 线程 × float4），求每列的部分 (max,sum) 写入 scratch。
+- 网格屏障（计数器单调递增；cudaLaunchCooperativeKernel 保证所有 CTA 同时驻留）后，合并同一 outer 的部分统计，从 L2 重读本 chunk 并归一化写出。
+- 与 r4 的同 CTA strided 重读不同：这里检验的是"整行连续访问改善 DRAM 行局部性"。
+- ndim3/dim1 的 launch 改为 grid=SM 数×占用率（协作启动）；#0 只用 64 个 tile。scratch 只存本次调用的统计，容量不够时回退原路径。
+- @sweep：kTwoPassRows 32,64,128；kTwoPassBlock 8,16；kTwoPassStream 0,1，共 12 组。
+- 风险：屏障约 1 μs、额外的 L2 重读，以及输出把输入挤出 L2。lint 和 preflight 都干净，本机未编译。
+
+## 本轮：PyTorch persistent warp 前向 FP32 移植
+- 按强制移植轮覆盖 H1 排序：提取 PersistentSoftmax.cuh 的非 masked、非 log 前向，完整保留 BSD-3-Clause 许可。
+- 新分派覆盖连续 width=10/256/512；默认 subgroup=min(nextpow2,32)，短行每 subgroup 2 行，其余1行，128线程。
+- 保留 scalar load、寄存器指数数组、独立 max/sum shuffle、除法输出，无 shared 或 barrier；跨步路径不变。
+- shape 仅在设备端，host 预发射覆盖上界：默认 #1/#4 恰好等于参考 CTA 数；小用例多余 CTA 掩码退出，不做持久化。
+- rows 超过 launch 覆盖范围时全体 CTA 回退原 grid-stride；非128线程不得进入原固定128线程 TMA helper。
+- sweep 标记线程数、subgroup上限、短行batch/cutoff及三种launch覆盖量；超过24组合由驱动逐参数扫描。
+- 默认七例：#0/#2/#3/#6原路径，#1/#4/#5新路径；支持任意更多行的安全回退，未缓存输入输出。
+- 预测 A轨539.3→535.5μs：#4 -4.0、#1 +0.4、#5 -0.2；无计数器，收益不确定。
+- 已失败的直接float4路径不等价本次一warp一行的标量参考；仍是明确的负向先验。
+- lint ok=true、violations=[]；preflight checked、rules=[]。未编译、未运行GPU或平台。

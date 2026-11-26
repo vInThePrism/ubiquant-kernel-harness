@@ -1,3 +1,90 @@
+/*
+From PyTorch:
+
+Copyright (c) 2016-     Facebook, Inc            (Adam Paszke)
+Copyright (c) 2014-     Facebook, Inc            (Soumith Chintala)
+Copyright (c) 2011-2014 Idiap Research Institute (Ronan Collobert)
+Copyright (c) 2012-2014 Deepmind Technologies    (Koray Kavukcuoglu)
+Copyright (c) 2011-2012 NEC Laboratories America (Koray Kavukcuoglu)
+Copyright (c) 2011-2013 NYU                      (Clement Farabet)
+Copyright (c) 2006-2010 NEC Laboratories America (Ronan Collobert, Leon Bottou, Iain Melvin, Jason Weston)
+Copyright (c) 2006      Idiap Research Institute (Samy Bengio)
+Copyright (c) 2001-2004 Idiap Research Institute (Ronan Collobert, Samy Bengio, Johnny Mariethoz)
+
+From Caffe2:
+
+Copyright (c) 2016-present, Facebook Inc. All rights reserved.
+
+All contributions by Facebook:
+Copyright (c) 2016 Facebook Inc.
+
+All contributions by Google:
+Copyright (c) 2015 Google Inc.
+All rights reserved.
+
+All contributions by Yangqing Jia:
+Copyright (c) 2015 Yangqing Jia
+All rights reserved.
+
+All contributions by Kakao Brain:
+Copyright 2019-2020 Kakao Brain
+
+All contributions by Cruise LLC:
+Copyright (c) 2022 Cruise LLC.
+All rights reserved.
+
+All contributions by Tri Dao:
+Copyright (c) 2024 Tri Dao.
+All rights reserved.
+
+All contributions by Arm:
+Copyright (c) 2021, 2023-2025 Arm Limited and/or its affiliates
+
+All contributions from Caffe:
+Copyright(c) 2013, 2014, 2015, the respective contributors
+All rights reserved.
+
+All other contributions:
+Copyright(c) 2015, 2016 the respective contributors
+All rights reserved.
+
+Caffe2 uses a copyright model similar to Caffe: each contributor holds
+copyright over their contributions to Caffe2. The project versioning records
+all such contribution and copyright details. If a contributor wants to further
+mark their specific copyright on a particular contribution, they should
+indicate their copyright solely in the commit message of the change when it is
+committed.
+
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+3. Neither the names of Facebook, Deepmind Technologies, NYU, NEC Laboratories America
+   and IDIAP Research Institute nor the names of its contributors may be
+   used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+*/
 #include <cuda_runtime.h>
 
 namespace {
@@ -42,6 +129,89 @@ __device__ __forceinline__ void store_pack(float* output, const float* values, f
         if constexpr (Stream) __stcs(output, values[0] * inverse);
         else *output = values[0] * inverse;
     }
+}
+
+// FP32, unmasked forward specialization of PyTorch PersistentSoftmax.cuh.
+// Flatten (threadIdx.x, threadIdx.y) into the one-dimensional launch.
+constexpr int kPtThreads = 64; // swept 64,128,256 -> 64
+constexpr int kPtWarpLimit = 32; // swept 8,16,32 -> 32
+constexpr int kPtLargeCoverage = 131072; // swept 131072,262144,524288 -> 131072
+constexpr int kPtMediumCoverage = 8192; // swept 8192,16384,32768 -> 8192
+constexpr int kPtSmallBlocks = 16; // swept 8,16,32 -> 16
+constexpr int kPtBatchCutoff = 64; // swept 64,128,256 -> 64
+constexpr int kPtBatchSmall = 1; // swept 1,2,4 -> 1
+
+// No grid-stride loop: each logical warp owns WARP_BATCH consecutive rows,
+// just as in the reference. Extra launched blocks are masked by local_batches.
+template<int Log2Elements>
+__device__ __forceinline__ void pytorch_warp_forward(
+    const float* src, float* dst, size_t batch_size, int element_count) {
+    constexpr int NextPower = 1 << Log2Elements;
+    constexpr int WarpSize = NextPower < kPtWarpLimit ? NextPower : kPtWarpLimit;
+    constexpr int Iterations = NextPower / WarpSize;
+    constexpr int Batch = NextPower <= kPtBatchCutoff ? kPtBatchSmall : 1;
+    const int local_idx = threadIdx.x % WarpSize;
+    const size_t first_batch =
+        (size_t(blockDim.x / WarpSize) * blockIdx.x + threadIdx.x / WarpSize) * Batch;
+    float elements[Batch][Iterations];
+    float max_value[Batch];
+    #pragma unroll
+    for (int i = 0; i < Batch; ++i) {
+        max_value[i] = negative_infinity();
+        #pragma unroll
+        for (int it = 0; it < Iterations; ++it) {
+            const int index = local_idx + it * WarpSize;
+            const float value = first_batch + i < batch_size && index < element_count
+                ? src[(first_batch + i) * element_count + index] : negative_infinity();
+            elements[i][it] = value;
+            max_value[i] = max_value[i] > value ? max_value[i] : value;
+        }
+    }
+    #pragma unroll
+    for (int offset = WarpSize / 2; offset > 0; offset /= 2) {
+        #pragma unroll
+        for (int i = 0; i < Batch; ++i) {
+            const float b = __shfl_xor_sync(0xffffffff, max_value[i], offset, WarpSize);
+            max_value[i] = max_value[i] < b ? b : max_value[i];
+        }
+    }
+    float sum[Batch] = {};
+    #pragma unroll
+    for (int i = 0; i < Batch; ++i) {
+        #pragma unroll
+        for (int it = 0; it < Iterations; ++it) {
+            elements[i][it] = expf(elements[i][it] - max_value[i]);
+            sum[i] += elements[i][it];
+        }
+    }
+    #pragma unroll
+    for (int offset = WarpSize / 2; offset > 0; offset /= 2) {
+        #pragma unroll
+        for (int i = 0; i < Batch; ++i)
+            sum[i] += __shfl_xor_sync(0xffffffff, sum[i], offset, WarpSize);
+    }
+    #pragma unroll
+    for (int i = 0; i < Batch; ++i) {
+        #pragma unroll
+        for (int it = 0; it < Iterations; ++it) {
+            const int index = local_idx + it * WarpSize;
+            if (first_batch + i < batch_size && index < element_count)
+                dst[(first_batch + i) * element_count + index] =
+                    sum[i] == 0 ? __int_as_float(0x7fffffff) : elements[i][it] / sum[i];
+        }
+    }
+}
+
+template<int Log2Elements>
+__device__ __forceinline__ bool pytorch_dispatch(
+    const float* input, float* output, size_t rows, int width) {
+    constexpr int NextPower = 1 << Log2Elements;
+    constexpr int WarpSize = NextPower < kPtWarpLimit ? NextPower : kPtWarpLimit;
+    constexpr int Batch = NextPower <= kPtBatchCutoff ? kPtBatchSmall : 1;
+    const size_t capacity = size_t(gridDim.x) * (blockDim.x / WarpSize) * Batch;
+    if (rows > capacity) return false;
+    pytorch_warp_forward<Log2Elements>(input, output, rows, width);
+    return true;
 }
 
 template<int Width, int Group, int Threads, int Pack, bool Stream>
@@ -274,11 +444,17 @@ __global__ void device_shape(const float* input, float* output, const size_t* sh
     const size_t alignment = reinterpret_cast<size_t>(input) | reinterpret_cast<size_t>(output);
 
     if constexpr (Last) {
+        // The reference's short contiguous-row domain; larger or under-covered
+        // tensors retain the original grid-stride implementation.
+        if (width == 10 && pytorch_dispatch<4>(input, output, outer, 10)) return;
+        if (width == 256 && pytorch_dispatch<8>(input, output, outer, 256)) return;
+        if (width == 512 && pytorch_dispatch<9>(input, output, outer, 512)) return;
+
         if (width == 10) return contiguous_grid<10, 8, Threads, 1>(input, output, outer);
         if ((alignment & 15) == 0) {
             if (width == 256) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
-                if constexpr (UseTma) {
+                if constexpr (UseTma && Threads == 128) {
                     if (outer >= 32768 && outer % 8 == 0) {
                         const size_t tiles = outer / 8;
                         for (size_t tile = blockIdx.x; tile < tiles; tile += gridDim.x) {
@@ -336,11 +512,11 @@ extern "C" void solution(const float* input, int dim, float* output,
     if (dim < 0 || size_t(dim) >= ndim) return;
     const bool last = size_t(dim) == ndim - 1;
     if (last && ndim <= 2) {
-        device_shape<32, true><<<32, 32>>>(input, output, shape, ndim, dim);
+        device_shape<kPtThreads, true><<<kPtSmallBlocks, kPtThreads>>>(input, output, shape, ndim, dim);
     } else if (last && ndim >= 4) {
-        device_shape<128, true, true><<<8192, 128>>>(input, output, shape, ndim, dim);
+        device_shape<kPtThreads, true, true><<<((kPtLargeCoverage + kPtThreads / 32 - 1) / (kPtThreads / 32)), kPtThreads>>>(input, output, shape, ndim, dim);
     } else if (last) {
-        device_shape<128, true><<<4096, 128>>>(input, output, shape, ndim, dim);
+        device_shape<kPtThreads, true><<<((kPtMediumCoverage + kPtThreads / 32 - 1) / (kPtThreads / 32)), kPtThreads>>>(input, output, shape, ndim, dim);
     } else if (ndim == 3 && dim == 1) {
         device_shape<256, false><<<512, 256>>>(input, output, shape, ndim, dim);
     } else {
