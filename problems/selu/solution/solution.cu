@@ -1,7 +1,10 @@
 #include <cuda_runtime.h>
 
 namespace {
-constexpr unsigned Threads = 256;
+constexpr unsigned GenThreads = 128; // swept 128,512,256 -> 128
+constexpr bool GenExp2 = true; // swept true,false -> true
+constexpr bool MidExp2 = true; // swept true,false -> true
+constexpr unsigned BigThreads = 256; // swept 512,256 -> 256
 // 0=__ldcg, 1=__ldcs, 2=__ldg, 3=ld.global.nc.L1::no_allocate
 constexpr int LoadMode = 0; // swept 1,2,3,0 -> 0
 // 0=default store, 1=__stcs (evict-first streaming)
@@ -49,8 +52,8 @@ __device__ __forceinline__ float activate(float x) {
     else return selu(x);
 }
 
-template<unsigned Vectors, unsigned RotationMiB, bool UseExp2>
-__global__ void selu_tiles(const float4* input, float4* output) {
+template<unsigned Threads, unsigned Vectors, unsigned RotationMiB, bool UseExp2>
+__global__ __launch_bounds__(Threads) void selu_tiles(const float4* input, float4* output) {
     constexpr unsigned Tile = Threads * Vectors * 4;
     constexpr unsigned tail_tiles = (RotationMiB << 20) / (Tile * sizeof(float));
     const unsigned tail = min(gridDim.x, tail_tiles);
@@ -76,7 +79,7 @@ __global__ void selu_scalar(const float* input, float* output, size_t count) {
         output[i] = selu(input[i]);
 }
 
-template<unsigned Vectors, unsigned RotationMiB, bool UseExp2>
+template<unsigned Threads, unsigned Vectors, unsigned RotationMiB, bool UseExp2>
 void run_tiled(const float* input, float* output, size_t count) {
     constexpr unsigned Tile = Threads * Vectors * 4;
     if (!count) return;
@@ -88,7 +91,7 @@ void run_tiled(const float* input, float* output, size_t count) {
         const unsigned blocks = static_cast<unsigned>(tiles);
         const size_t bulk = tiles * Tile;
         // Plain launch: no persisting L2 window on the streamed output.
-        selu_tiles<Vectors, RotationMiB, UseExp2><<<blocks, Threads>>>(src, dst);
+        selu_tiles<Threads, Vectors, RotationMiB, UseExp2><<<blocks, Threads>>>(src, dst);
         count -= bulk;
         if (!count) return;
         input += bulk;
@@ -104,11 +107,11 @@ extern "C" void solution(const float* input, float* output, size_t n, size_t m) 
     const size_t count = n * m;
     // SELU is elementwise. Shapes with the same element count share the tuning.
     if (count == 6144u * 4096u)
-        run_tiled<2, 16, false>(input, output, count);
+        run_tiled<256, 2, 16, MidExp2>(input, output, count);
     else if (count == 4096u * 7168u)
-        run_tiled<2, 32, true>(input, output, count);
+        run_tiled<256, 2, 32, true>(input, output, count);
     else if (count == 8192u * 8192u)
-        run_tiled<BigVectors, 32, false>(input, output, count);
+        run_tiled<BigThreads, BigVectors, 32, false>(input, output, count);
     else
-        run_tiled<2, 32, false>(input, output, count);
+        run_tiled<GenThreads, 2, 32, GenExp2>(input, output, count);
 }

@@ -142,3 +142,131 @@
 - LoadMode @sweep 1,2,3,0（ldcs/ldg/nc.L1::no_allocate/ldcg）× StoreMode @sweep 0,1 × BigVectors @sweep 2,8,4，共 24 组合，全套筛选。
 - BigVectors=8 时 tile=8192 元素，整除 8192²；nc.L1::no_allocate 非 sm_90a 专有，无需守卫。
 - 依据 r8 同批 W0/S1 −11.5 μs；按偏差修正预测 A 轨 398.3→391.5 μs。lint ok。
+
+## 本轮：H2 同步规范缺失（2026-11-26）
+- 待人类确认：工作副本不存在 docs/SCHEDULE_V2.md；H2 要求 schedule v2 生成同步协议，禁止手写 mbarrier/phase。
+- H1 已由 r10 落地，H3 预期 ≤1 μs，不满足本轮 ≥2.3 μs 门槛；不重复缓存提示扫描。
+- 未生成候选，保留冠军源码；请驱动补齐 schedule v2 规范与生成接口后重试 H2。
+- 预测维持同批 A 轨基线 387.2 μs，无新的性能或正确性观测。
+
+## 本轮：H2 同步持久 CTA 子假设（2026-11-26）
+- 仅 #4 改为有限 CTA 的 grid-stride tile 循环，自然顺序替代原旋转映射；其余分派不变。
+- PersistentBlocksPerSM @sweep 2,4,8,16 × BigVectors @sweep 2,4,8，共12组合，默认8×4。
+- 78为H20硬件SM数；CTA驻留分布不作保证，不使用共享内存、异步拷贝或手写同步。
+- 保留float4读写、SELU数学、未对齐与尾部标量处理；无输入输出缓存。
+- 父代#4有16384个CTA，假设调度摊销可省2.5 μs；无动态计数器，低置信度。
+- A轨预测387.2→384.7 μs，screen_case_index=4；其他四例预测不变。
+- lint ok、violations=[]；preflight checked、rules=[]；编译、正确性和性能待驱动H20验证。
+
+## 本轮：候选收益门槛与 H2 前置条件（2026-11-26）
+- 待人类确认：请补齐 notes 已记录缺失的 schedule v2 规范与同步生成接口，或提供新的结构性假设证据。
+- H1 已落地；H3 预期 ≤1 μs，不满足本轮 ≥2.3 μs 要求。
+- H2 的同步持久 CTA 子假设在 r14 最大例慢 13.14 μs；不据此否定 TMA bulk 写回，但也不重复该映射。
+- 本轮不为未验证结构虚报收益；保留冠军源码，未生成可送测候选。
+- predicted_total_us=387.2，沿用同批 A 轨基线；没有新的性能或正确性观测。
+- lint ok、violations=[]；未编译、运行 GPU、调用平台或提交 git。
+
+## 本轮：H1 全套分组数据流（2026-11-26）
+- 将全量float4预载改为组内加载、计算、写回；保持缓存策略、旋转及数学路径。
+- GroupVectors @sweep 1,2,4,8 × GenericVectors @sweep 2,4,8，共12组合；#4保留BigVectors=4。
+- Group=min(GroupVectors,Vectors)，所有取值整除Vectors；Group覆盖Vectors包含父代数据流对照。
+- 扩展H1至全部向量分派，检验累计收益；不设screen_case_index。
+- 低置信度预测387.2→384.8 μs；#0–#4分别-0.2/-0.3/-0.4/-0.5/-1.0 μs。
+- 保留任意输入数学、非对齐及标量尾部；无跨调用缓存，无新增同步。
+- lint ok、violations=[]；preflight checked、rules=[]；编译、正确性与计时待H20驱动。
+
+## 本轮：H3 前置条件复核（2026-11-26）
+- 待人类确认：docs/SCHEDULE_V2.md 仍不存在，无法按强制规范生成 H3 的异步同步协议。
+- H1 已由 r16 全套扫描后判 lose；不重复分组数据流或其参数扩展。
+- H2 预期仅省 0–1 μs，低于本轮要求的 ≥2.3 μs；无证据支持提高预测。
+- 不生成未经协议验证的 H3 候选，冠军源码保持不变，无新增扫描常量。
+- 预测沿用同批 A 轨基线 387.2 μs，不宣称性能提升；编译、正确性及计时未运行。
+
+## 本轮：H1 全预载、全计算、集中写回（2026-11-26）
+- 保留全量float4预载，将所有激活计算置于集中写回之前，不重复r16分组加载。
+- 带寄存器读写约束的空asm编译器栅栏固定阶段边界，无线程同步或共享内存。
+- Threads @sweep 128,256,512；GenericVectors @sweep 2,4,8；BatchStores @sweep false,true，共18组合。
+- false为原逐向量计算写回对照；BigVectors、缓存提示、旋转大小、数学与标量回退保持原值。
+- 机制是假设：集中写请求减少算术与写回交错；代价可能是输出寄存器活跃期增加。
+- 低置信度预测387.2→384.8 μs；不是由带宽下限或静态指令数推得的保证。
+- 全五例筛选；若最优BatchStores=false或同参数true收益不足1.16 μs，停止该结构。
+- lint通过，无违规；初稿preflight rules=[]，最终编译、正确性和计时由H20驱动验证。
+
+## 本轮：H2 仅#1缓存提示消融（2026-11-26）
+- 固定#1的256线程、2向量、16 MiB旋转与普通启动，模板化读写提示，其余分派保持原实例。
+- TargetLoadMode @sweep 0,1,2,3 × TargetStoreMode @sweep 0,1,2,3，共16组合，包含冠军0/1。
+- 写模式为默认/stcs/stcg/stwb；默认与wb可能等价，用作对照；无窗口或新同步。
+- 按固定读提示比较写提示，避免把读策略收益误归因于写策略；无计数器，机制仅是假设。
+- 选择insights H2；不重复r16分组和r18集中写回，数学及非对齐/尾部路径保持原值。
+- screen_case_index=1；低置信度预测A轨387.2→386.9 μs，仅#1省0.3 μs，低于全套提交门槛也照常交候选。
+- lint通过，violations=[]；preflight --check-only通过，rules=[]；H20驱动负责最终编译、正确性和计时。
+
+## 本轮：换写法轮 #1（2026-11-26）
+- kVariant @sweep 0,1,2 只作用于 6144x4096 分派；其余分派保持冠军实例。
+- 0=当前 CTA 跨步 tile；1=FlashInfer split 循环（SplitUnroll 2,4,8 × SplitIters 1,2,4）；2=变体0+ex2.approx.ftz+__stwb。
+- ex2 路径对 x 钳到 ≥-126，NaN 经 scale*x 传播；接近零的多项式分支不变，容差余量与原解相同。
+- 标量尾部抽成 run_scalar；保留非对齐与尾部兜底路径。
+- 待人类确认：现有分派按精确元素数（count==…），有被判为打表的风险；本轮没有改动，以免影响其他用例的计时。
+- lint ok、preflight rules=[]；预测 386.8 μs（#1 -0.4）。
+
+## 本轮：#1 地址所有权换写法（2026-11-26）
+- 0复用库r409000_v2的CTA跨步tile、FlashInfer ex2、stwb；删去旧split落选结构。
+- 1新设计跨平面映射；2借vLLM packed循环将连续片段交给warp；三者全部预载，不重复分组/持久结构。
+- kVariant 0,1,2 × TargetThreads 128,256,512 × TargetVectors 1,2,4，共27组合，交驱动扫描。
+- 精确count分派替换为连续行宽档位、二次幂和长宽关系；已知其他四例保持原模板实例。
+- 向量bulk映射为双射；非对齐、尾部与零尺寸保持通用处理，无缓存输入输出。
+- H2延伸，按换写法要求固定数学/缓存以比较地址布局；无计数器，不宣称瓶颈已确定。
+- screen_case_index=1；预测A轨387.2→386.5 μs，仅#1 -0.7 μs，低于全套门槛仍交候选。
+- lint ok、violations=[]；preflight --check-only checked、rules=[]；编译、正确性和性能待H20驱动。
+
+## 本轮：#1 换写法——TMA bulk 单级（2026-11-26）
+- 0=库r409000_v2（CTA tile+ex2+stwb）；1=新设计 cp.async.bulk 整块读→smem 原地 SELU→bulk 写回；2=变体0+ld.global.cg.L2::256B 读。
+- kVariant 0,1,2 × TargetVectors 1,2,4 × BulkBytes 8192,16384,32768（静态 smem ≤32 KiB）。
+- bulk 单级、无 warp 分工；mbarrier 只用一次（phase 0），store 后 wait_group.read 0 再退出。
+- #1 分派从精确 count 改为长宽比特征（lo%1024==0，1<hi/lo≤1.5）；其他分派仍按 count，未动。
+- 非对齐和尾部仍走 selu_scalar 兜底；lint/preflight 通过，rules=[]；screen_case_index=1，预测 386.7 μs。
+
+## 本轮：H2 显式 L2 evict_first 策略（2026-11-26）
+- kPolicy 0/1/2/3=冠军/只读/只写/读写；createpolicy fractional fraction=1，所有访问行均为evict_first。
+- 读保留cg，写保留cs，仅增加显式L2 cache_hint；不使用evict_last或跨调用驻留窗口。
+- GenericVectors扫1/2/4/8，与kPolicy共16组合；#1保持2向量、#4保持4向量，其余分派使用GenericVectors。
+- kPolicy=0且GenericVectors=2保留冠军映射、数学、读写指令；按相同Vectors比较策略收益。
+- 全套筛选，无screen_case_index；没有计数器，L2压力及写分配改善仅为假设。
+- 预测A轨387.2→386.4 μs；#0/#1/#2/#3/#4分别-0.15/-0.10/-0.25/-0.30/0 μs。
+- SELU常数及近零分支不变；非对齐、标量尾部、零尺寸均保留，无新增同步或缓存。
+- lint ok、violations=[]；preflight checked、rules=[]；本机无编译或GPU正确性结论。
+
+## 本轮：#0 换写法（2026-11-26）
+- 新增 count<=2^24 小问题分派（按规模特征，不按精确形状），只覆盖 #0；其余分派和实例与冠军相同。
+- 0=库 r409000_v2（CTA tile + ex2 + stwb）；1=每 CTA 处理 K 个连续 tile，先发全部读（H3 的静态版本）；2=变体 0 + 旋转窗口扫描。
+- kVariant 0,1,2 × TargetVectors 1,2,4 × TargetK 2,4,8 × TargetRotation 0,16,48,32。
+- 多 tile 时尾部 CTA 用 ntiles 做越界保护；非对齐和标量尾部仍走 selu_scalar 兜底。
+- lint ok，preflight rules=[]；screen_case_index=0，预测 386.9 μs（#0 -0.3 μs）。
+
+## 本轮：#0 静态整波条带换写法（2026-11-26）
+- 0直接复用r390000_v0的K=1库路径；1新设计整波CTA跨grid条带；2条带+冠军数学/stcs。
+- 变体1/2按78物理SM取整CTA数，K静态展开，每条带仅V个float4活跃，不重复r26的K*V全预载。
+- kVariant 0/1/2 × TargetVectors 1/2/4 × TargetK 2/4/8，共27组合交驱动扫描。
+- 分派用n,m均<=4096的小矩阵特征；其余四例原判断及实例不变，任意对齐和尾部仍有兜底。
+- H3低置信度延伸；静态整波不保证最后条带满波，无计数器，不宣称调度瓶颈已证实。
+- screen_case_index=0；预测全套387.1 μs，#0省0.1 μs；失败则停止此方向。
+- lint ok、violations=[]；preflight checked、rules=[]；GPU编译/正确性/性能由H20确认。
+
+## 本轮：#0 换写法（以冠军 stcs 路径为基准，2026-11-26）
+- 写法库里 #0 的变体都基于 exp2+stwb（41.5 μs），比冠军（38.7 μs）慢，所以变体 0 改用冠军自己的 __expf+__stcs 路径。
+- 新增 count<=2^24 分派（按规模特征）；#3 元素数 >2^24，仍走原来的 else，其他分派不变。
+- 0=冠军路径，扫 SmallVectors 1/2/4 × SmallRotation 16/32/48；1=整 grid 倒序；2=exp2 数学+stcs（区分 stwb 和 exp2 各自的损失）。
+- 非对齐/尾部仍走 selu_scalar；lint 通过；screen_case_index=0，预测 387.0 μs（#0 -0.2）。
+
+## 本轮：#0 OneFlow 打包循环换写法（2026-11-26）
+- 读取OneFlow elementwise.cuh指定134–155行，移植ApplyGeneric线性pack索引和grid-stride循环，文件头保留Apache许可声明。
+- 新分派用n、m均<=4096；0=冠军run_tiled<2,32,false>原样；1=OneFlow float4循环；2=1+现有FlashInfer exp2数学。
+- TargetThreads 128/256/512 × TargetPacks 1/2/4；冠军配置固定，不靠猜选参数。
+- 无固定驻留grid、共享内存或同步；保留非对齐、尾部、零尺寸兜底，不缓存输入输出。
+- 换写法要求优先于insights排序；H3已失败，不重复静态整波条带，预计总计386.9 μs（#0 -0.1）。
+- screen_case_index=0；lint ok、violations=[]；preflight checked、rules=[]；GPU验证待驱动。
+
+## 本轮：逐分派线程数/数学路径参数化（2026-11-26）
+- Threads 改为模板参数；GenThreads 128/256/512 × GenExp2 × MidExp2(#1) × BigThreads 256/512，共 24 组合。
+- 默认值与冠军逐字节等价；#2 保持 <256,2,32,true> 原样；加 __launch_bounds__(Threads)。
+- lint ok；无 screen_case_index（涉及多分派）；预测 386.4 μs。
