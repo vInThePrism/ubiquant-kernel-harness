@@ -28,6 +28,7 @@ def runtime():
     query = lambda *args: subprocess.check_output(args, text=True, timeout=15).strip()
     return {
         "device": device.name,
+        "sm_count": device.multi_processor_count,
         "uuid": str(getattr(device, "uuid", "") or query(
             "nvidia-smi", "--query-gpu=uuid", "--format=csv,noheader")),
         "driver": query("nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"),
@@ -83,6 +84,14 @@ def evaluate(request):
                 return {"status": "bundle-missing"}
             install_bundle(cache, bundle_id, request["bundle"])
 
+        if request["action"] == "emu_check":
+            # 大卡模拟 H20：占位状态下 kernel 实际能用几个 SM、拷贝带宽前后对比
+            proc = subprocess.run([sys.executable, "-m", "harness.local.emu_h20", "--check"], cwd=bundle,
+                                  capture_output=True, text=True, timeout=request.get("timeout", 600),
+                                  env=request_env(request))
+            payload = next((json.loads(line) for line in reversed(proc.stdout.splitlines())
+                            if line.startswith("{")), None)
+            return {"result": payload or {"ok": False, "detail": (proc.stderr or proc.stdout)[-800:]}}
         suffix = {"cuda": ".cu", "cute": ".py"}[request["lang"]]
         if request["action"] == "sweep":
             return sweep(bundle, request, suffix)
@@ -113,7 +122,8 @@ def sweep(bundle, request, suffix):
             # 并行编译数由 Mac 端 HARNESS_SWEEP_JOBS 决定，但不超过远端 CPU 核数
             while pending and len(running) < max(1, min(int(request.get("jobs", 8)), os.cpu_count() or 1)):
                 running.append(subprocess.Popen([sys.executable, "-c", script, str(pending.pop(0)), arch], cwd=bundle,
-                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                                env=request_env(request)))
             running[0].wait(timeout=request["timeout"])
             running = [proc for proc in running if proc.poll() is None]
     results = []
@@ -158,8 +168,7 @@ def run_local(bundle, request, source, action, mode):
             command += ["--sanitize", sanitizer]
     else:
         raise ValueError("unknown evaluation action")
-    env = {**os.environ, **{key: str(value) for key, value in (request.get("env") or {}).items()
-                            if key in ALLOWED_ENV}}
+    env = request_env(request)
     with subprocess.Popen(command, cwd=bundle, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           text=True, start_new_session=True, env=env) as process:
         try:
@@ -186,8 +195,14 @@ def run_local(bundle, request, source, action, mode):
     return payload
 
 
+def request_env(request):
+    return {**os.environ, **{key: str(value) for key, value in (request.get("env") or {}).items()
+                             if key in ALLOWED_ENV}}
+
+
 ALLOWED_ENV = ("HARNESS_TIMING", "HARNESS_LAUNCH_SLEEP_CYCLES", "HARNESS_CACHE", "HARNESS_CUDA_ARCH",
-               "HARNESS_NCU_CACHE", "HARNESS_NCU_CLOCK", "HARNESS_NCU_RULES", "HARNESS_NCU_COLD")
+               "HARNESS_NCU_CACHE", "HARNESS_NCU_CLOCK", "HARNESS_NCU_RULES", "HARNESS_NCU_COLD",
+               "HARNESS_EMULATE_SMS", "HARNESS_EMU_HOLD_MS", "HARNESS_EMU_WAIT_US", "HARNESS_EMU_COPY_MB")
 
 
 if __name__ == "__main__":

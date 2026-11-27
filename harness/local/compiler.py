@@ -70,6 +70,8 @@ def build_cuda(src, arch, cache):
     code = src.read_bytes()
     version = subprocess.check_output(["nvcc", "--version"], text=True, timeout=15).strip()
     flags = ["-std=c++20", "-O3", f"-arch={arch}", "-Xcompiler", "-fPIC", "-shared", "-lineinfo", "-Xptxas=-v"]
+    from .emu_h20 import nvcc_flags   # 模拟 H20 时：-include h20_emu.h，让 SM 数查询返回 78（不开模拟时为空）
+    flags += nvcc_flags()
     key = hashlib.sha256(code + version.encode() + repr(flags).encode()).hexdigest()
     cache.mkdir(parents=True, exist_ok=True)
     entry = cache / key

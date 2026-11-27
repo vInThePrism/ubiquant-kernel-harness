@@ -133,6 +133,8 @@ if a.gpu_ssh and a.eval_mode != "platform":
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             # 不走 ap.error：那会刷 usage，编排器看到的只是参数错误。
             raise SystemExit(f"search paused: remote GPU unavailable: {exc}")
+        if getattr(cfg.gpu_worker, "emulation", None):
+            print(json.dumps({"emulation": cfg.gpu_worker.emulation}, ensure_ascii=False), flush=True)
 from harness.spec_text import write_for as _spec_latex
 if not (cfg.dir / "spec" / "problem_latex.md").exists():
     _spec_latex(cfg.dir / "spec")

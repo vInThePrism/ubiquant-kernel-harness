@@ -53,7 +53,8 @@ class RemoteGpu:
                         shlex.join([python, "-c", Path(__file__).with_name("remote_worker.py").read_text()])]
         self.env = {key: os.environ[key] for key in ("HARNESS_TIMING", "HARNESS_LAUNCH_SLEEP_CYCLES",
                                                      "HARNESS_NCU_CACHE", "HARNESS_NCU_CLOCK", "HARNESS_NCU_RULES",
-                                                     "HARNESS_NCU_COLD")
+                                                     "HARNESS_NCU_COLD", "HARNESS_EMU_HOLD_MS",
+                                                     "HARNESS_EMU_WAIT_US", "HARNESS_EMU_COPY_MB")
                     if key in os.environ}
         self.runtime = self.request({"action": "probe"}, 45)["runtime"]
         self.ncu_unavailable = None
@@ -70,6 +71,39 @@ class RemoteGpu:
         data = package.getvalue()
         self.bundle = encode(data)
         self.bundle_id = hashlib.sha256(data).hexdigest()
+        self.emulation = self.setup_emulation()
+
+    # ---- 大卡模拟 H20 ---------------------------------------------------------------
+    def setup_emulation(self) -> dict | None:
+        """GPU 机 SM 比 H20（78）多且不是 H20 时，默认把计时区限制在 78 个 SM（HARNESS_EMULATE_SMS=0 关闭，
+        设成别的数就用那个数）。先在远端自检：占位后 kernel 实际只用到目标数量的 SM 才启用。"""
+        explicit = os.getenv("HARNESS_EMULATE_SMS")
+        sms = int(self.runtime.get("sm_count") or 0)
+        device = str(self.runtime.get("device", ""))
+        if explicit is not None:
+            target = int(explicit or 0)
+        else:
+            target = 78 if sms > 78 and "H20" not in device else 0
+        if target <= 0 or (sms and target >= sms):
+            self.env.pop("HARNESS_EMULATE_SMS", None)
+            return None
+        check = self.emu_check(target)
+        if not check.get("ok"):
+            self.env.pop("HARNESS_EMULATE_SMS", None)
+            return {"enabled": False, "target_sms": target, "device": device, **check}
+        self.env["HARNESS_EMULATE_SMS"] = str(target)
+        return {"enabled": True, "target_sms": target, "device": device, **check}
+
+    def emu_check(self, target: int) -> dict:
+        request = dict(action="emu_check", bundle_id=self.bundle_id, timeout=600,
+                       env={**self.env, "HARNESS_EMULATE_SMS": str(target)})
+        try:
+            response = self.request(request, 900)
+            if response.get("status") == "bundle-missing":
+                response = self.request({**request, "bundle": self.bundle}, 900)
+            return response.get("result") or {"ok": False, "detail": "no result"}
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            return {"ok": False, "detail": str(exc)[:500]}
 
     # ---- connection management -------------------------------------------------
     def master_alive(self):

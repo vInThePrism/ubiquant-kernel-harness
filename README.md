@@ -287,3 +287,20 @@ ncu 反馈从“把指标丢给 agent”改成驱动先判断、agent 只做选�
 
 开关：`HARNESS_NCU=0` 全关；`HARNESS_NCU_RULES=0` 不采规则/热点；`HARNESS_NCU_COLD=0` 不测冷 L2；`HARNESS_TARGET_SMS`（默认 78）；
 `HARNESS_FP_LIBRARY`（启动时给写法库测几个指纹，默认 4）。启动脚本默认 `HARNESS_NCU=auto`：GPU 机上 ncu 没权限时第一次失败后自动关闭。
+
+## 2026-11-27：在 H100/H200 上模拟 H20（78 个 SM）
+H20 和 H100 是同一颗 GH100，单个 SM 完全一样；差在 SM 数（78 vs 132）和显存带宽（≈4.0 vs 3.35 TB/s）。
+访存受限 kernel 能不能跑满带宽取决于“每个 SM 在途的数据量”，整卡 H100 上调出来的 CTA 数、每线程加载量放到 H20 上会偏小。
+
+- **占位 kernel**（`harness/local/emu_h20.py`）：每次计时前，在 non-blocking stream 上启动（设备 SM 数 − 78）个占位 CTA，
+  每个占满一个 SM（满共享内存 + 1024 线程 × 64 寄存器），只做 `__nanosleep` 空转，不碰显存。等全部驻留后再计时，计时结束释放。
+  占位 CTA 自带超时（`HARNESS_EMU_HOLD_MS`，默认 2 s），主机异常也不会卡死 GPU。
+- **SM 数谎报**：模拟时编译加 `-include h20_emu.h`，`cudaDeviceGetAttribute(MultiProcessorCount)` / `cudaGetDeviceProperties` 返回 78，
+  persistent kernel 按 78 个 SM 开 CTA。提交到平台的代码不变。
+- **自动启用 + 自检**：A 轨 GPU 的 SM 比 78 多且不是 H20 时自动开启；启动时先在远端自检（占位后 4×SM 个小 CTA 实际落在几个 SM 上，
+  必须正好 78；同时给出模拟前后的拷贝带宽），不通过就不启用。`HARNESS_EMULATE_SMS=0` 关闭，设成别的数就模拟那个 SM 数。
+  也可以手动跑：`python -m harness.local.emu_h20 --check`。
+- **校准**：`python -m harness.loop.calibrate_emu --problem rms-norm` 把本题提交过的候选（源码在 `archive/candidates/`）在模拟机上重测，
+  算“模拟机判断谁更快”与 H20 官方的两两一致率、逐用例换算比例、平台噪声。一致率 ≥ 80% 才把模拟机当 A 轨用；否则只用它跑 ncu。
+- 剩余差异：显存带宽 3.35 TB/s 低于 H20 的 4.0（H100 在 78 SM 上每 SM ≈43 GB/s，H20 ≈51 GB/s），所以只比相对快慢和“达到峰值的百分比”，
+  不比绝对 μs；L2 是 50 MB（H20 60 MB），输入在 50–60 MB 之间的用例模拟结果不可信。ncu 会串行重放 kernel，profile 时不做占位（波数已按 78 SM 换算）。

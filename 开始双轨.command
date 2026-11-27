@@ -4,6 +4,7 @@ cd "$(dirname "$0")"
 export HARNESS_GPU_SSH="${HARNESS_GPU_SSH:-iquest-h20}"
 export AUTOSUBMIT_HOOKS="$PWD/harness/loop/dual_hooks.toml"
 export HARNESS_NCU="${HARNESS_NCU:-auto}"         # 有计数器权限（如租的 H100）就用 ncu；无权限时第一次失败后自动关闭
+# 大卡（H100/H200 等）当 A 轨时，计时区默认只让 kernel 用 78 个 SM 来模拟 H20（启动时自检）；HARNESS_EMULATE_SMS=0 关闭
 export HARNESS_TIMING="${HARNESS_TIMING:-kernel}" # A 轨只计 solution（清零不计时），与平台逐用例时间对齐
 
 if [[ ! "$HARNESS_GPU_SSH" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.@-]*$ ]]; then

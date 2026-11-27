@@ -232,6 +232,8 @@ def bench(prepare, spec, iters: int = 100, warmup: int = 5, case_index=None) -> 
     if clock and not uuid.startswith("GPU-"):
         raise ValueError("clock verification requires a single visible GPU UUID")
     timing, sleep_cycles = timing_policy()
+    from .emu_h20 import get as emulation
+    emu = emulation()   # HARNESS_EMULATE_SMS=78：计时区内只让 kernel 用 78 个 SM（大卡模拟 H20）
     cases = spec.CASES if case_index is None else [spec.CASES[case_index]]
     for case in cases:
         g = torch.Generator(device="cuda").manual_seed(7)
@@ -266,16 +268,23 @@ def bench(prepare, spec, iters: int = 100, warmup: int = 5, case_index=None) -> 
             if clock:
                 torch.cuda.synchronize()
                 clocks.append(clock_sample(uuid))
-            if sleep_cycles:
-                # GPU 先忙一段时间，CPU 在此期间把 record/fn 排进队列，计时区不再包含主机发射延迟。
-                torch.cuda._sleep(sleep_cycles)
-            st.record()
-            if timing != "kernel":
-                for i in out_idx:
-                    args[i].zero_()
-            fn(*params)
-            en.record()
-            en.synchronize()
+            if emu is not None:
+                torch.cuda.synchronize()   # 清零等准备工作先跑完（用满 SM），再占住多余的 SM
+                emu.arm()
+            try:
+                if sleep_cycles:
+                    # GPU 先忙一段时间，CPU 在此期间把 record/fn 排进队列，计时区不再包含主机发射延迟。
+                    torch.cuda._sleep(sleep_cycles)
+                st.record()
+                if timing != "kernel":
+                    for i in out_idx:
+                        args[i].zero_()
+                fn(*params)
+                en.record()
+                en.synchronize()
+            finally:
+                if emu is not None:
+                    emu.release()
             ts.append(st.elapsed_time(en) * 1000.0)
         if clock:
             clocks.append(clock_sample(uuid))
@@ -354,7 +363,8 @@ def main(argv=None):
                    "cache_policy": os.getenv("HARNESS_CACHE", "platform"), "verified_sm_mhz": os.getenv("HARNESS_VERIFY_SM_MHZ"),
                    "iterations": a.iters, "warmup": 5,
                    "timing": {"kernel": "solution-only", "zero": "output-zero-and-solution"}[timing_policy()[0]],
-                   "launch_sleep_cycles": timing_policy()[1]}
+                   "launch_sleep_cycles": timing_policy()[1],
+                   "emulated_sms": int(os.getenv("HARNESS_EMULATE_SMS", "0") or 0) or None}
     if lang == "cuda":
         environment.update(arch=a.arch, nvcc=subprocess.check_output(["nvcc", "--version"], text=True).strip())
     else:
