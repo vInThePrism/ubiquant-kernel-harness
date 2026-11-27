@@ -1,0 +1,46 @@
+# 本题的强参考（harness.refs 生成；fetch 写入 commit 与 license）。
+
+[[ref]]
+repo = "vllm-project/vllm"
+role = "seed"
+paths = ["csrc/activation_kernels.cu", "csrc/cuda_vec_utils.cuh", "LICENSE"]
+why = "Apache-2.0 的向量化逐元素激活内核，附 128-bit 及 .cs 读写辅助；只移植 packed 循环和 ld128/st128(_cs) PTX，需去掉 torch 与项目内头文件及门控相乘，改为 float4 的 SELU，并补尾部处理（.cs 是否更快需实测）。"
+commit = "5b5b371e3217550c79da02b8dd8bd3f1e3859324"
+license = "Apache-2.0"
+status = "ok"
+
+[[ref]]
+repo = "flashinfer-ai/flashinfer"
+role = "related"
+paths = ["include/flashinfer/activation.cuh", "include/flashinfer/math.cuh"]
+why = "Apache-2.0：activation.cuh 是模板化向量逐元素循环，math.cuh 有 ex2.approx.ftz.f32（ptx_exp2）和多项式 exp2_fma_poly；它算的是 act(x)*y 且依赖项目内头文件，只借结构和指数函数（exp(x)=exp2(x*log2e)，精度需对照本题容差验证）。"
+commit = "d0cbb476cf4041a619523c325109b4d51f2a45f1"
+license = "Apache-2.0"
+status = "ok"
+
+[[ref]]
+repo = "tensara/problems"
+role = "related"
+paths = ["problems/selu/def.py", "problems/selu/problem.md"]
+why = "题目定义（未见许可声明，只读）：参考解为 PyTorch 内置 SELU，输入均匀分布于 [-1,1]，rtol=1e-4、atol=8e-5；常数应用 PyTorch 的完整精度值而非题面近似值，且实现不得依赖该输入分布。"
+commit = "5adad3f4874dadf554aa20a7eed5c3aa52e1e08a"
+license = "NONE"
+status = "ok"
+
+[[ref]]
+repo = "Oneflow-Inc/oneflow"
+role = "seed"
+paths = ["oneflow/core/ep/common/primitive/unary_functor.h", "oneflow/core/ep/cuda/primitive/elementwise_unary.cu", "oneflow/core/cuda/elementwise.cuh"]
+why = "Apache-2.0：同算子 kSelu functor 配合纯 CUDA/标准库的 elementwise 框架，FP32 支持 16 字节打包、对齐检查、grid-stride 和尾部处理，最适合带宽导向种子；提取 SELU functor 与 Unary 所需代码到单个 CUDA 文件，删除 OneFlow 类型/注册依赖，按 n*m 和题目签名启动，无需 CUTLASS 或 Thrust，H20 上仍需实测调参。"
+commit = "25c8978c1c8b1371ef6aa4187dae4495bd233c35"
+license = "Apache-2.0"
+status = "ok"
+
+[[ref]]
+repo = "PaddlePaddle/Paddle"
+role = "related"
+paths = ["paddle/phi/kernels/impl/selu_kernel_impl.h", "paddle/phi/kernels/funcs/for_range.h"]
+why = "Apache-2.0：同算子 SeluFunctor 的负分支采用 alpha*exp(x)-alpha，再乘 scale，提供与 OneFlow 不同的运算次序；ForRange 是一线程一元素的 CUDA 路径，可作标量调度与数值对照，需剥离 DenseTensor/Context/宏并改用 CUDA 数学函数，原路径没有向量化且未提供 H20 性能证据。"
+commit = "c20df114be67cc24f0dcbc4c97491e2af63cb6c9"
+license = "Apache-2.0"
+status = "ok"

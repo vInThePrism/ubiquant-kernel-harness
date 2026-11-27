@@ -1,0 +1,6 @@
+contest = "practice-2026-11-26"
+lang = "cuda"
+solution = "problems/softmax/solution/solution.cu"
+base = 1000.0
+t_std_ms = 0.49181
+oracle = ["vendor/refs/pytorch__pytorch/aten/src/ATen/native/cuda/SoftMax.cu", "vendor/refs/pytorch__pytorch/aten/src/ATen/native/cuda/PersistentSoftmax.cuh", "vendor/refs/pytorch__pytorch/LICENSE", "vendor/refs/Dao-AILab__quack/quack/softmax.py", "vendor/refs/Dao-AILab__quack/quack/reduce.py", "vendor/refs/Dao-AILab__quack/quack/reduction_base.py"]

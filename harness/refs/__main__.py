@@ -35,7 +35,7 @@ why = "一句话：为什么它强、和本题差在哪、移植要改什么"
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m harness.refs")
-    ap.add_argument("cmd", choices=["prepare", "fetch", "list", "catalog"])
+    ap.add_argument("cmd", choices=["prepare", "fetch", "list", "catalog", "more"])
     ap.add_argument("--problem")
     ap.add_argument("--agent", default="claude", help="scout 用的 agent（会选 <agent>-scout 条目，可联网）")
     ap.add_argument("--timeout", type=int, default=1200)
@@ -55,6 +55,24 @@ def main(argv=None) -> int:
         refs = fetch(slug)
         print(json.dumps([{k: r.get(k) for k in ("repo", "role", "status", "license", "commit")} for r in refs], ensure_ascii=False))
         return 0 if has_seed(refs) else 1
+
+    if a.cmd == "more":
+        # C：已有参考都移植过之后，补找一次新参考（每题只做一次；--force 可再来）
+        state = REPO / "problems" / slug / "scratch" / "rescout.json"
+        if state.is_file() and not a.force:
+            print(json.dumps({"problem": slug, "more": "skipped (already done)"}, ensure_ascii=False))
+            return 0
+        old = load(slug)
+        msg = scout(slug, a.agent, a.timeout, exclude=[r["repo"] for r in old])
+        new = [r for r in load(slug) if r["repo"] not in {x["repo"] for x in old}] if refs_path(slug).is_file() else []
+        save(slug, [{k: v for k, v in r.items() if k != "files"} for r in old] + new)
+        refs = fetch(slug)
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps({"added": [r["repo"] for r in new], "log": msg}, ensure_ascii=False))
+        _set_oracle(slug, files(slug, ("seed", "oracle")))
+        print(json.dumps({"problem": slug, "added": [r["repo"] for r in new], "log": msg,
+                          "status": {r["repo"]: r.get("status") for r in refs}}, ensure_ascii=False))
+        return 0
 
     # prepare
     log = []
@@ -96,7 +114,16 @@ def _spec_text(slug: str) -> str:
     return " ".join(p.read_text(errors="ignore")[:20000] for p in d.glob("*") if p.suffix in (".md", ".cu", ".py"))
 
 
-def scout(slug: str, agent: str, timeout: int) -> str:
+MORE_PROMPT = """
+
+**补充侦察**：下面这些仓库已经在用、都已移植过，不要再写它们：
+{existing}
+请找 1–3 个**新的**、同一算子的高性能实现（不同的写法更好），例如 NVIDIA/apex、NVIDIA/TensorRT-LLM、
+Oneflow-Inc/oneflow、linkedin/Liger-Kernel（Triton 写的只能做 oracle/related 结构参考）、pytorch/pytorch 里别的路径等。
+refs.toml 里只写这些新仓库。"""
+
+
+def scout(slug: str, agent: str, timeout: int, exclude=()) -> str:
     from harness.loop.workspace import session
     table = tomllib.loads((REPO / "harness/loop/agents.toml").read_text())
     name = f"{agent}-scout" if f"{agent}-scout" in table else agent
@@ -105,6 +132,8 @@ def scout(slug: str, agent: str, timeout: int) -> str:
     spec = REPO / "problems" / slug / "spec"
     starter = next((p.name for p in spec.glob("starter.*")), "starter.cu")
     prompt = SCOUT_PROMPT.format(slug=slug, starter=starter)
+    if exclude:
+        prompt += MORE_PROMPT.format(existing="\n".join(f"- {r}" for r in exclude))
     inputs = [str(p.relative_to(REPO)) for p in spec.glob("*") if p.is_file() and p.name != "page.html"]
     inputs += [str(CATALOG.relative_to(REPO)), "AGENTS.md"]
     out = f"problems/{slug}/refs.toml"

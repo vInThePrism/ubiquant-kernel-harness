@@ -1,0 +1,19 @@
+# 本题的强参考（harness.refs 生成；fetch 写入 commit 与 license）。
+
+[[ref]]
+repo = "pytorch/pytorch"
+role = "seed"
+paths = ["aten/src/ATen/native/cuda/DilatedMaxPool3d.cu", "aten/src/ATen/native/cuda/DilatedMaxPool2d.cu"]
+why = "平台参考就是 torch max_pool3d 调这个内核（BSD-3），带 stride/padding/dilation、-inf 越界与 NaN 传播语义，是正确性标杆；但它每输出线程直接读全窗口、NCDHW 通用索引、无向量化和窗口复用。移植：去掉 N/C 维与 indices 输出、改成 extern \"C\" solution，D 维连续线程 + float4、沿 H/W 方向逐行滑动复用（可分离 max：先沿 D 再沿 W 再沿 H 归约），注意题面公式 D 维未写 dilation，以 tensara def.py 实际行为为准。"
+commit = "8d5a3010668c665b4f8cc44e07c5a777a0d9abc2"
+license = "BSD-3-Clause"
+status = "ok"
+
+[[ref]]
+repo = "tensara/problems"
+role = "related"
+paths = ["problems/max-pool-3d/def.py", "problems/max-pool-3d/problem.md"]
+why = "平台同源题面与参考实现：确认签名、dtype、容差、padding 是 -inf 还是 0（题面两种说法冲突）以及 dilation 是否作用于最内维。无许可证，只读不复制。"
+commit = "5adad3f4874dadf554aa20a7eed5c3aa52e1e08a"
+license = "NONE"
+status = "ok"

@@ -1,0 +1,5 @@
+contest = "practice-2026-11-24"
+lang = "cuda"
+solution = "problems/matmul-swish/solution/solution.cu"
+base = 1000.0
+t_std_ms = 0.208339

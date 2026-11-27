@@ -1,0 +1,46 @@
+# 本题的强参考（harness.refs 生成；fetch 写入 commit 与 license）。
+
+[[ref]]
+repo = "tensara/problems"
+role = "spec"
+paths = ["problems/softmax/def.py", "problems/softmax/problem.md"]
+why = "平台题目定义与参考实现（Tensara 同源）：签名、dtype、测试 shape、容差。无许可证，只读。"
+commit = "5adad3f4874dadf554aa20a7eed5c3aa52e1e08a"
+license = "NONE"
+status = "ok"
+
+[[ref]]
+repo = "pytorch/pytorch"
+role = "seed"
+paths = ["aten/src/ATen/native/cuda/SoftMax.cu", "aten/src/ATen/native/cuda/PersistentSoftmax.cuh", "LICENSE"]
+why = "BSD-3-Clause；首选完整题面种子：生产级 spatial CUDA 路径覆盖任意轴，persistent warp 路径覆盖短连续行；提取前向 FP32 内核、去除 ATen/c10 与框架调度，替换 shuffle/数值辅助为 CUDA 内建并适配设备 shape 签名，保留连续/跨步分流后再调 H20 参数。"
+commit = "8d5a3010668c665b4f8cc44e07c5a777a0d9abc2"
+license = "BSD-3-Clause"
+status = "ok"
+
+[[ref]]
+repo = "Dao-AILab/quack"
+role = "oracle"
+paths = ["quack/softmax.py", "quack/reduce.py", "quack/reduction_base.py", "LICENSE"]
+why = "Apache-2.0；CuTe DSL 专用 softmax 提供 128-bit 向量访存、按行宽分配子 warp 和 online 归约的强参考，含 sm_90 路径；当前实现依赖多个包内辅助与框架包装且面向连续行，故作为补充 oracle，移植须内联所需辅助、去除框架调用、核对 DSL 4.3.5 API，补齐 width=10 尾部与跨步轴，不能直接覆盖本题所有用例。"
+commit = "ed35b5402b9cf8c068a8fea8b7ad5ca414cf134c"
+license = "Apache-2.0"
+status = "ok"
+
+[[ref]]
+repo = "Oneflow-Inc/oneflow"
+role = "seed"
+paths = ["oneflow/core/cuda/softmax.cuh", "LICENSE"]
+why = "Apache-2.0；通用 CUDA 的 SoftmaxWarpImpl 以寄存器缓存整行、pack 读写、子 warp/每组多行和按宽度分派覆盖本题 width=10–1024，是最适合直接抽取的种子；保留许可并只移植 FP32 前向及必要辅助函数，移除 CUB include/块归约依赖或改为自写 shuffle+shared 归约，适配 solution 与设备 shape，另为 inner>1 增加沿 inner 合并访存的跨步归约，不能原封不动包含该头文件。"
+commit = "25c8978c1c8b1371ef6aa4187dae4495bd233c35"
+license = "Apache-2.0"
+status = "ok"
+
+[[ref]]
+repo = "NVIDIA/online-softmax"
+role = "oracle"
+paths = ["online_softmax_benchmark.cu", "README.md", "LICENCE.TXT"]
+why = "BSD-3-Clause；原作者的 FP32 online_softmax 与 reduce_md_op 将最大值和归一化和合并为一次在线归约，相比 safe_softmax 将输入扫描从三遍减为两遍，并提供可运行的吞吐 benchmark；与寄存器驻留写法互补，但面向连续行、非 Hopper 专用且无本题 H20 实测，短行未必受益，借鉴时仅抽取 softmax/MD 合并，替换 CUB 归约、移除 cuRAND/TopK/benchmark 并补任意轴寻址，保留许可。"
+commit = "f4c607fa358789d988b1ff346393c483b457e230"
+license = "BSD-3-Clause"
+status = "ok"

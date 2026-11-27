@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -62,6 +63,55 @@ def _last_json(stdout: str) -> dict:
     return {}
 
 
+def restore_official_seed(contest, slug, lang):
+    from .champion import official_champion
+    from .driver import ProblemCfg
+
+    folder = REPO / "problems" / slug
+    cfg = ProblemCfg.load(slug)
+    suffix = ".cu" if lang == "cuda" else ".py"
+    solution = (REPO / cfg.solution).with_suffix(suffix)
+    cfg.contest, cfg.lang = contest, lang
+    if os.getenv("HARNESS_IMPORT_BEST", "1") != "0":
+        # 平台上本账号最快的 Accepted 提交就是起点：读它的源码，不重新生成种子。
+        try:
+            got = subprocess.run([sys.executable, "-m", "autosubmit", "import-best", "--contest", contest,
+                                  "--problem", slug, "--lang", lang], cwd=REPO, capture_output=True, text=True,
+                                 timeout=300)
+            print(f"{slug}: import-best {(got.stdout.strip() or got.stderr.strip())[-300:]}", file=sys.stderr)
+        except subprocess.TimeoutExpired:
+            print(f"{slug}: import-best 超时，改用本地归档", file=sys.stderr)
+    champion = official_champion(REPO, cfg, solution)
+    if champion:
+        record, source = champion
+        lint = subprocess.run([sys.executable, "-m", "harness.lint", "--lang", lang, str(source)],
+                              cwd=REPO, capture_output=True, text=True)
+        if lint.returncode:
+            print(f"{slug}: 已归档官方冠军未通过 lint：{lint.stdout}", file=sys.stderr)
+            return 1
+        if not (folder / "local.py").is_file():
+            print(f"{slug}: 找到官方冠军 {record['total_us']} μs，缺少 local.py，本题只走平台 B 轨。", file=sys.stderr)
+        if cfg.solution != str(solution.relative_to(REPO)):
+            print(f"{slug}: 请先将 problem.toml 的解文件设为 {solution.name}。", file=sys.stderr)
+            return 1
+        if solution != source:
+            solution.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, solution)
+        if (problem := folder / "problem.toml").is_file():
+            text = problem.read_text()
+            refreshed = re.sub(r'(?m)^contest\s*=.*$', f'contest = "{contest}"', text)
+            if refreshed != text:
+                problem.write_text(re.sub(r'(?m)^t_std_ms\s*=.*\n?', "", refreshed))
+        print(f"{slug}: 复用官方冠军 {record['total_us']} μs，从该源码开始搜索。")
+        return 0
+    if not (folder / "local.py").is_file():
+        # 平台上一次 Accepted 都没有：只能生成种子（平台 Run 验证），搜索阶段只走平台 B 轨。
+        print(f"{slug}: 平台上还没有 Accepted 提交，也没有 local.py：生成种子，本题只走平台 B 轨。", file=sys.stderr)
+        return "platform-run"
+    print(f"{slug}: 平台上还没有 Accepted 提交：生成种子。", file=sys.stderr)
+    return None
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m harness.loop.init_problem")
     ap.add_argument("url", help="题目网址 .../contests/<contest>/problems/<slug>")
@@ -69,6 +119,7 @@ def main(argv=None) -> int:
     ap.add_argument("--lang", choices=["cuda", "cute"], default="cuda")
     ap.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
     ap.add_argument("--headless", action="store_true")
+    ap.add_argument("--require-local-adapter", action="store_true", help="skip problems without a local.py evaluator")
     ap.add_argument("--refetch-only", action="store_true", help="只刷新 spec/，不调用 agent")
     ap.add_argument("--run-retries", type=int, default=3,
                     help="种子用平台 Run 验证（不占提交名额），失败交回 agent 修的次数；-1 = 不用 Run")
@@ -78,6 +129,17 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     contest, slug = parse_problem_url(args.url)
+    if args.require_local_adapter:
+        try:
+            restored = restore_official_seed(contest, slug, args.lang)
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"{slug}: 无法恢复官方冠军：{exc}", file=sys.stderr)
+            return 1
+        if restored == "platform-run":
+            if args.run_retries < 0:
+                args.run_retries = 3   # 没有 A 轨可验证种子，改用平台 Run（不占提交名额）
+        elif restored is not None:
+            return restored
     if args.skip_fetch:
         spec = REPO / "problems" / slug / "spec"
         starter_file = spec / ("starter" + (".cu" if args.lang == "cuda" else ".py"))
@@ -124,7 +186,8 @@ def main(argv=None) -> int:
             return 1
 
     tpl = tomllib.loads((REPO / "harness/loop/agents.toml").read_text())[args.agent]["cmd"]
-    for attempt in range(args.run_retries + 1):
+    retries = max(0, args.run_retries)
+    for attempt in range(retries + 1):
         lint = subprocess.run([sys.executable, "-m", "harness.lint", "--lang", args.lang, solution],
                               cwd=REPO, capture_output=True, text=True)
         print(lint.stdout.strip())
@@ -146,7 +209,7 @@ def main(argv=None) -> int:
                 f"[{k}]\n{v[-1500:]}" for k, v in sections.items() if v and k != "Input")
         elif not why:
             break
-        if attempt == args.run_retries:
+        if attempt == retries:
             print(why, file=sys.stderr)
             return 1
         fix = (f"读 AGENTS.md 和 {d}/notes.md。{solution} 没通过检查：\n```\n{why[-3500:]}\n```\n"

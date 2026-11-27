@@ -1,0 +1,6 @@
+contest = "practice-2026-11-25"
+lang = "cuda"
+solution = "problems/min-spanning-tree/solution/solution.cu"
+base = 1000.0
+t_std_ms = 66.7267
+oracle = ["vendor/refs/rapidsai__raft/cpp/include/raft/sparse/solver/detail/mst_kernels.cuh", "vendor/refs/rapidsai__raft/cpp/include/raft/sparse/solver/detail/mst_solver_inl.cuh", "vendor/refs/rapidsai__raft/cpp/include/raft/sparse/solver/mst_solver.cuh", "vendor/refs/gunrock__gunrock/include/gunrock/algorithms/mst.hxx", "vendor/refs/gunrock__gunrock/examples/algorithms/mst/mst.cu"]

@@ -51,11 +51,19 @@ def sass_instructions(dump):
         m = re.search(r"^\s*Function\s*:\s*(\S+)", line)
         if m:
             current = sites.setdefault(m[1], {})
-        ins = re.match(r"\s*/\*[0-9a-fA-F]+\*/\s*(?:@!?U?P\w+\s+)?([A-Z][A-Z0-9_]*)", line)
+        ins = re.match(r"\s*/\*[0-9a-fA-F]+\*/\s*(?:@!?U?P\w+\s+)?([A-Z][A-Z0-9_]*)((?:\.[A-Z0-9_]+)*)", line)
         if ins and current is not None:
             op = ins[1]
             current[op] = current.get(op, 0) + 1
+            if op in MEMORY_OPS:
+                # 保留宽度后缀（LDG.E.128 = 128 位向量化读；LDL/STL = 寄存器溢出到 local memory）
+                width = next((w for w in ins[2].split(".") if w in ("64", "128", "U8", "S8", "U16", "S16")), "32")
+                key = f"{op}.{width}"
+                current[key] = current.get(key, 0) + 1
     return sites
+
+
+MEMORY_OPS = ("LDG", "STG", "LDS", "STS", "LDL", "STL", "LDGSTS", "RED", "ATOMG")
 
 
 def build_cuda(src, arch, cache):

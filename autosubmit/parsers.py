@@ -106,6 +106,16 @@ def parse_submission_detail(text: str) -> dict[str, Any]:
     return out
 
 
+def parse_list_language(text: str) -> str | None:
+    """列表项里的语言（"CUDA C++" / "CuTe DSL"）。看不出时返回 None。"""
+    t = text.lower()
+    if "cute" in t:
+        return "cute"
+    if "cuda" in t:
+        return "cuda"
+    return None
+
+
 def parse_submission_list_item(text: str) -> dict[str, Any]:
     """解析 My submissions 列表中的一项。"""
     t = " ".join(_norm(text).split())

@@ -255,6 +255,12 @@ class Runner:
                 r = json.loads(line)
             except ValueError:
                 continue
+            if "progress" in r:
+                if r.get("tokens"):
+                    say(f"  {slug} · {r.get('agent')} 本次会话用了 {r['tokens']:,} tokens")
+                elif r.get("phase"):
+                    say(f"  {slug} · {r['phase']}")
+                continue
             if "decision" in r:
                 us = r.get("total_us")
                 say(f"  {slug} · 已用 {used(self.contest, slug)} 次 · {r.get('agent')} · {r.get('decision')}"
@@ -399,6 +405,12 @@ def main(argv=None) -> int:
     if not slugs:
         return 1
     runner = Runner(contest, slugs, a.budget, agents, a.rounds, a.parallel, a.lang, a.per_problem)
+
+    def hang_up(signum, frame):   # 关掉终端窗口（SIGHUP）或 kill（SIGTERM）也走正常收尾，停掉各题驱动
+        raise KeyboardInterrupt
+
+    for sig in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, hang_up)
     try:
         runner.run()
     except KeyboardInterrupt:

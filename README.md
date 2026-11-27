@@ -160,3 +160,110 @@ python -m harness.profile --csv counters.csv --json
 - `python -m harness.local.memory --file FILE --problem gemm-relu --case-index 0` 单独调用 Nsight Systems，从设备分配/释放事件重建峰值和候选 NVTX 范围内的额外峰值。普通计时同时记录 PyTorch allocator 峰值与设备内存净变化。诊断运行的时间不参与晋级。
 - `python -m harness.sol.calibrate --out rates.json` 测本卡 FP32 GEMM 和拷贝带宽。`--eval local --calibration rates.json --roofline-target .9` 要求设备 UUID、精度和用例匹配，并在效率达到目标且连续停滞时停止。实测参考峰值只适用于匹配的机制和测量条件。
 - `python -m harness.loop --problem axpy-u32 --eval local --rounds 1 --agent codex` 运行第二个算子。先在同一 checkout 运行 gemm-relu，axpy-u32 的生成会话会收到有实测记录、机制匹配的其他算子源文件。重复的 schedule 诊断会缩减为可用 pytest 执行的样例，路径记录在 round 的 regression 字段。
+
+### Mac 编排远程 A 轨与平台 B 轨
+
+双击 `开始双轨.command`。它读取 Mac 已配置的 SSH 别名 `iquest-h20`，也可用
+`HARNESS_GPU_SSH` 指定其它别名。首次使用前，确认
+`ssh iquest-h20 true` 可以连接。若服务器使用密码，一键入口启动时输入一次，后续请求复用该 SSH 会话。
+远端需要 CUDA 版 PyTorch、`nvcc` 和 `nvidia-smi`，本地评测支持 Python 3.10。
+若远端解释器名称不同，设 `HARNESS_GPU_PYTHON` 为解释器的名称或绝对路径。
+Codex CLI、比赛浏览器会话和提交预算保存在 Mac。
+
+每道题需要与比赛用例匹配的 `problems/<slug>/local.py`。驱动优先从官方提交档案
+恢复已知冠军，校验源码哈希，随后复用同源码、同评测环境的远程全套数据。
+手动提交且尚未进入档案的已验证冠军，可参照 Softmax 的
+`official_baseline.json` 导入官方结果，`source_sha` 填入原始提交源码的完整 SHA-256。
+
+要单独搜索一道已接入的题，可在 Mac 运行：
+
+```bash
+python -m harness.loop --problem softmax --agent codex --eval local+platform --gpu-ssh iquest-h20 --rounds 1
+```
+
+A 轨返回校验、逐用例耗时和编译资源。有 NCU 权限时添加关键用例的硬件证据。
+Agent 可以在轮次报告填 `screen_case_index`，针对只影响一个分派的改动先测该用例。
+双轨筛选比较实测耗时。目标用例严格快于冠军就跑全套。全套正确且总耗时严格快于冠军就进入平台 Run 和 Submit。
+无计数器时同样可以进行编译反馈、计时与筛选，可设置 `HARNESS_NCU=0` 直接跳过采集。
+
+2026-11-26 起的行为（练习赛排障后）：
+
+- **计时口径**：默认 `HARNESS_TIMING=kernel`，输出清零移出计时区，计时前用 `torch.cuda._sleep` 让 GPU 先忙，
+  隐藏 CPU 发射延迟。旧口径（清零也计时）用 `HARNESS_TIMING=zero`。启动时打印 `calibration`：冠军在 A 轨与官方的逐用例对照，
+  默认只告警，`HARNESS_CALIBRATION=strict` 时不一致就停。
+- **判定**：候选在 A 轨的同一次 SSH 调用里和冠军先后各测一次，只要比这次的冠军快就去平台 Run + Submit。
+- **断线**：每次请求前检查复用连接，断了用密钥重建；连接类错误按退避重试 `HARNESS_SSH_RETRY_S`（默认 900 秒）。
+  仍不可达时该轮记为 `infra`：不算 agent 失败、不进历史摘要，候选留着下次启动直接重测。先双击一次 `配置H20免密.command`。
+- **新题**：没有 `local.py` 时不再跳过，按新题生成种子（平台 Run 验证），搜索自动只走平台 B 轨。
+- **给 agent 的反馈**：逐用例理论下限（最少 HBM 流量 ÷ H20 带宽；`local.py` 可选提供 `flops(case)`）与剩余空间排序，
+  以及 SASS 访存摘要（`LDG.128` 向量化 / 标量读、`LDL/STL` 溢出、寄存器与共享内存）。
+- **起点 = 平台上本账号的最强提交**：双轨的 seed 阶段先运行
+  `python -m autosubmit import-best --contest C --problem P --lang cuda`，从 My submissions 取最快的 Accepted 提交，
+  从详情页的 Monaco 编辑器读完整源码，写成 `problems/P/scratch/platform_best.cu` 与 `official_baseline.json`，
+  再从它开始搜索，不生成种子。只有平台上一次 Accepted 都没有时才生成种子。`HARNESS_IMPORT_BEST=0` 关闭。
+- **参数扫描**：agent 在常量定义行尾写 `// @sweep 32,64,128`（CuTe 用 `# @sweep`）。驱动在远程 H20 上一次 SSH 调用里
+  并行编译全部组合（`HARNESS_SWEEP_JOBS`，默认 8 路）、逐个校验并计时，最快的取值写回候选后再走正常筛选。
+  组合数超过 `HARNESS_SWEEP_MAX`（默认 24）时逐个参数单独扫，再把各参数最优值合起来补测一次。扫描表写进下一轮反馈。
+
+### 省 token 与提交门槛（2026-11-26 第二次练习后）
+
+- **agent 精简环境**（`harness/loop/agent_env.py`）：codex 用 `~/.cache/kernel-harness/codex-home`
+  （只有登录凭据和模型设置，不加载插件、skills、MCP），启动前用 `codex login status` 验证，失败自动用原配置；
+  claude 按 `claude --help` 探测，只加支持的 `--strict-mcp-config`、`--setting-sources project`、`--disable-slash-commands`。
+  关闭：`HARNESS_AGENT_LEAN=0`。
+- **prompt 内联**：解文件全文、insights、wins_traps、notes 末尾 60 行、题面和 def.py 直接附在 prompt 末尾，agent 不用再读。
+  之前参考 kernel、跨题经验、失败语料这几段是在生成命令之后才拼接的，实际没发出去；现在会发，跨题经验限 2500 字符。
+- **反思**默认只在连续 `--plateau` 轮无提升时做（`--reflect-every 0`）。
+- **提交门槛**：A 轨上候选要比同次重测的冠军快 ≥ max(0.3%, 0.5 μs, 冠军历次重测的波动) 才送平台；
+  门槛和理由写进每轮 prompt。`HARNESS_SUBMIT_MIN_PCT=0 HARNESS_SUBMIT_MIN_US=0` 恢复“快一点就交”。
+
+### 搜索效率（2026-11-26 第三轮修改）
+
+- **零 token 自动调参**（`harness/loop/autotune.py`）：冠军里扫过的参数（`// swept a,b,c -> v`）最优值落在范围边上时，
+  驱动在每轮 agent 之前自动往外扩一步（2 的幂乘/除 2，否则按原步长）在 H20 上扫，更快就走正常提交流程。
+  agent 额度用完时先把能扩的都扩完再暂停。试过的值记在 `problems/<题>/scratch/autotune.json`。关闭：`HARNESS_AUTOTUNE=0`。
+- **断网不再空转**：agent 因网络失败退出（`NETWORK_DOWN` 关键词）记为 infra，驱动每分钟检查一次网络，最多等
+  `HARNESS_NET_WAIT_S`（默认 1800 秒）。一键窗口被关掉时各题驱动随之退出；启动脚本用 `caffeinate` 防止 Mac 休眠。
+- **prompt**：`@sweep` 要求每个分派至少标 2 个参数、组合数接近 `HARNESS_SWEEP_MAX`；远程模式删掉本机用不了的编译工具说明。
+
+### 写更快算子的策略（2026-11-26 第四轮修改）
+
+- **实测下限**：A 轨每个用例顺便测一次同流量的显存到显存拷贝（`copy_us`，关闭：`HARNESS_COPY_FLOOR=0`），
+  “下一轮优化目标”按“实测耗时 − 实测下限”排序，达到下限 95%（`HARNESS_NEAR_LIMIT`）的用例标“优先级低”；
+  整题剩余空间不到提交门槛两倍时，prompt 提示只剩结构性改动有用。默认不停止搜索（没满分就一直优化）；
+  `HARNESS_STOP_NEAR_LIMIT=1` 才会在接近极限时停掉该题的 agent 轮。
+- **形状事实**：同一张表里给出每个用例的参数形状、流量、平均每 SM 分到的数据量。
+- **逐用例对比**：每轮反馈开头是候选与同次重测冠军的逐用例变化；所有用例都没变时自动在 wins_traps 记一条“[无效] …不是瓶颈”。
+  报告新增 `predicted_cases`（逐用例预测），prompt 显示最近几轮的预测偏差。
+- **移植轮**：连续 `--plateau` 轮无提升时，下一轮改为把 refs.toml 里还没移植过、许可允许复制的 seed/oracle 参考原样移植，
+  配置常量全部标 `@sweep`（记录在 `problems/<题>/scratch/port.json`，关闭：`HARNESS_PORT=0`）。
+
+### 换写法轮（2026-11-26 第五轮修改）
+
+- 每 `HARNESS_STRUCTURE_EVERY`（默认 2）轮一次，或连续 2 轮无提升时，编码轮改为“换写法轮”：针对剩余空间最大的用例，
+  agent 在同一个解文件里实现 3 种结构不同的写法，用 `constexpr int kVariant = 0; // @sweep 0,1,2` 选择，
+  驱动一次编译、校验、计时，最快的写回再与冠军比较。至少一种照搬 vendor/refs 里的开源结构。
+- prompt 要求按形状特征（轴是否连续、行长档位、行数相对 SM 数、对齐）分派并保留通用兜底，禁止按用例精确元素数打表。
+- 每种写法的实测耗时记在 `problems/<题>/structures.md`（只记事实与代码路径），之后每轮附在 prompt 里。关闭：`HARNESS_STRUCTURE_EVERY=0`。
+- 工作副本现在包含 `docs/SCHEDULE_V2.md` 和 TMA 示例，agent 可以写 TMA / mbarrier 流水线。
+- 换写法轮的三个变体分工：0 = 复用写法库里该用例最快的写法；1 = 照搬一个还没移植过的参考；2 = 组合两者再加另一个参考的手法。
+  参考实现目录（`harness/loop/refindex.py`，零 token）列出每个参考文件里的 kernel/函数及行号，agent 只按行读，不整读参考文件。
+  通过校验的每个变体单独存进 `problems/<题>/variants/`（开关固定成该变体），耗时记在 `structures.md`；报告里提到的参考仓库自动记为已移植。
+
+### 孵化期、补充侦察、两遍读下限、启动诊断（2026-11-26 第六轮修改）
+
+- **孵化期**：换写法轮里最快的新写法（变体 1/2）若慢于冠军，记为挑战者（`problems/<题>/scratch/challenger.json`）。
+  之后的换写法轮改为“孵化轮”：在挑战者分支上只调这条路径，和它自己之前的最好比；快过冠军就正常转正提交；
+  `HARNESS_INCUBATE_ROUNDS`（默认 3）轮后差距没缩小、或 2 倍轮数仍没赢就放弃，结果记进 structures.md。
+- **变体 0 固定为当前冠军**，写法库只作变体 2 的素材。
+- **补充侦察**：可复制参考都移植过、又没有挑战者时，自动跑 `python -m harness.refs more`（联网 scout 一次，每题一次，
+  `HARNESS_RESCOUT=0` 关闭），只新增参考，不动已有的。
+- **两遍读下限**：A 轨记录输入流量 `in_bytes`；离一遍读下限较远的用例，同时给出“输入要读两遍”的下限。
+- **启动诊断**：单用例测量（预筛、扫描）时用 CUPTI 活动追踪记录每个 kernel 的 grid、block、寄存器、共享内存、估计驻留，
+  扫描汇总里每种写法附一行（CTA 数、每 SM 驻留、波数）。`HARNESS_LAUNCH_FACTS=0` 关闭。
+
+## 2026-11-26：不卡提交门槛 + 排行榜对照
+- 默认不设提交门槛：A 轨上候选比同次重测的冠军快就送平台；逐用例比较时剔除 ±1% 内抖动后合计更快，也送平台
+  （只改目标用例时，其他用例的抖动不再盖掉真实提升）。恢复门槛：`HARNESS_SUBMIT_MIN_PCT=0.3 HARNESS_SUBMIT_MIN_US=0.5 HARNESS_SUBMIT_USE_SPREAD=1`。
+- 排行榜：把比赛榜单页面整页复制，存成 `archive/leaderboard/<任意名>.txt`，驱动自动解析（或手动 `python -m harness.loop.leaderboard 文件`）。
+  平台分数 × 总耗时 是常数，所以能换算出“榜首大约多少 μs”，写进每轮 prompt；榜首比我们快 1% 以上时，不再提示“已接近实测极限”。

@@ -1,0 +1,28 @@
+# 本题的强参考（harness.refs 生成；fetch 写入 commit 与 license）。
+
+[[ref]]
+repo = "rapidsai/raft"
+role = "seed"
+paths = ["cpp/include/raft/sparse/solver/detail/mst_kernels.cuh", "cpp/include/raft/sparse/solver/detail/mst_solver_inl.cuh", "cpp/include/raft/sparse/solver/mst_solver.cuh"]
+why = "cuGraph 在用的 GPU Borůvka（每分量最小出边 → 互指环去重 → 颜色/标签传播 → 合并），Apache-2.0，算法骨架直接可移植。差异：它吃 CSR 稀疏图且依赖 raft/rmm/thrust，本题是稠密 n×n float 矩阵——移植时去掉 raft/thrust，按行扫描矩阵（A[i][j]>0 且 color[i]!=color[j]），用打包 64 位键 (weight<<32 | 边序号) 的 atomicMin 做确定性 tie-break 替代它的随机扰动 alteration，最后累加总权重并用分量数判连通性。"
+commit = "b74966fbea46a48021b2fdcc36889f9a123aeaeb"
+license = "Apache-2.0"
+status = "ok"
+
+[[ref]]
+repo = "gunrock/gunrock"
+role = "oracle"
+paths = ["include/gunrock/algorithms/mst.hxx", "examples/algorithms/mst/mst.cu"]
+why = "Gunrock 的 Borůvka MST，另一种组织方式（每轮 advance/filter + 指针跳跃 jump 压缩超顶点），Apache-2.0；依赖 gunrock 框架与 thrust，只做数据流/收缩策略参考，不直接移植。"
+commit = "845c062d40afabc72d129634c556d7d72bb7c68c"
+license = "Apache-2.0"
+status = "ok"
+
+[[ref]]
+repo = "tensara/problems"
+role = "related"
+paths = ["problems/min-spanning-tree/def.py", "problems/min-spanning-tree/problem.md"]
+why = "平台同源题目定义：确认输入生成方式（稠密度、权重范围、是否保证连通）、输出 dtype 与容差；无许可证，只读不复制。"
+commit = "5adad3f4874dadf554aa20a7eed5c3aa52e1e08a"
+license = "NONE"
+status = "ok"

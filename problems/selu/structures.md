@@ -1,0 +1,58 @@
+# 换写法轮的实测记录（驱动维护）
+- r409000 用例 #1 · 当前解 r10 CTA 跨步 tile（2 个 float4/线程，16 MiB 旋转，ldcg+stcs） · 58.24 μs · problems/selu/variants/r409000_v0.cu
+- r409000 用例 #1 · flashinfer act_and_mul_split_kernel 分段循环（CTA 处理连续块，unroll-1 外循环，每步 SplitUnroll 个独立 float4 读，stcs） · 63.82 μs · problems/selu/variants/r409000_v1.cu
+- r409000 用例 #1 · 变体 0 映射 + flashinfer math.cuh 的 ptx_exp2（ex2.approx.ftz）+ __stwb 写（来自 r20 #1 消融最优） · 57.46 μs（本轮最快） · problems/selu/variants/r409000_v2.cu
+- r409000 用例 #1 · 当前解 r10 CTA 跨步 tile（2 个 float4/线程，16 MiB 旋转，ldcg+stcs） · 58.22 μs · problems/selu/variants/r409000_v0.cu
+- r409000 用例 #1 · 当前解 r10 CTA 跨步 tile（2 个 float4/线程，16 MiB 旋转，ldcg+stcs） · 58.21 μs · problems/selu/variants/r409000_v0.cu
+- r409000 用例 #1 · 当前解 r10 CTA 跨步 tile（2 个 float4/线程，16 MiB 旋转，ldcg+stcs） · 58.10 μs · problems/selu/variants/r409000_v0.cu
+- r409000 用例 #1 · 当前解 r10 CTA 跨步 tile（2 个 float4/线程，16 MiB 旋转，ldcg+stcs） · 58.06 μs · problems/selu/variants/r409000_v0.cu
+- r409000 用例 #1 · 变体 0 映射 + flashinfer math.cuh 的 ptx_exp2（ex2.approx.ftz）+ __stwb 写（来自 r20 #1 消融最优） · 57.62 μs · problems/selu/variants/r409000_v2.cu
+- r771000 用例 #1 · 库r409000_v2 CTA跨步tile+FlashInfer ptx_exp2+stwb · 57.66 μs · problems/selu/variants/r771000_v0.cu
+- r771000 用例 #1 · 新设计跨平面向量映射（两份目录参考均已移植过） · 60.19 μs · problems/selu/variants/r771000_v1.cu
+- r771000 用例 #1 · 变体0数学/缓存主体+vllm-project/vllm activation_kernel的128-bit packed循环，改为warp片段所有权。 · 57.86 μs · problems/selu/variants/r771000_v2.cu
+- r771000 用例 #1 · 库r409000_v2 CTA跨步tile+FlashInfer ptx_exp2+stwb · 57.65 μs（本轮最快） · problems/selu/variants/r771000_v0.cu
+- r771000 用例 #1 · 库r409000_v2 CTA跨步tile+FlashInfer ptx_exp2+stwb · 57.70 μs · problems/selu/variants/r771000_v0.cu
+- r771000 用例 #1 · 库r409000_v2 CTA跨步tile+FlashInfer ptx_exp2+stwb · 63.62 μs · problems/selu/variants/r771000_v0.cu
+- r771000 用例 #1 · 库r409000_v2 CTA跨步tile+FlashInfer ptx_exp2+stwb · 58.78 μs · problems/selu/variants/r771000_v0.cu
+- r269000 用例 #1 · 库 r409000_v2 CTA 跨步 tile + FlashInfer ptx_exp2 + __stwb · 57.50 μs（本轮最快） · problems/selu/variants/r269000_v0.cu
+- r269000 用例 #1 · 新设计 每 CTA 一次 cp.async.bulk 读入 smem、原地 SELU、cp.async.bulk 写回（TMA bulk，单级） · 63.44 μs · problems/selu/variants/r269000_v1.cu
+- r269000 用例 #1 · 变体0 + ld.global.cg.L2::256B 读 · 58.13 μs · problems/selu/variants/r269000_v2.cu
+- r269000 用例 #1 · 库 r409000_v2 CTA 跨步 tile + FlashInfer ptx_exp2 + __stwb · 63.70 μs · problems/selu/variants/r269000_v0.cu
+- r269000 用例 #1 · 库 r409000_v2 CTA 跨步 tile + FlashInfer ptx_exp2 + __stwb · 58.58 μs · problems/selu/variants/r269000_v0.cu
+- r269000 用例 #1 · 库 r409000_v2 CTA 跨步 tile + FlashInfer ptx_exp2 + __stwb · 57.58 μs · problems/selu/variants/r269000_v0.cu
+- r269000 用例 #1 · 库 r409000_v2 CTA 跨步 tile + FlashInfer ptx_exp2 + __stwb · 57.63 μs · problems/selu/variants/r269000_v0.cu
+- r390000 用例 #0 · 库 r409000_v2 CTA 跨步 tile + FlashInfer 的 ex2 + __stwb（TargetVectors 1/2/4） · 41.68 μs · problems/selu/variants/r390000_v0.cu
+- r390000 用例 #0 · 新设计：每 CTA 处理 K 个连续 tile、先发全部读再计算写回（TargetK 2/4/8，读写方式与 0 相同） · 42.29 μs · problems/selu/variants/r390000_v1.cu
+- r390000 用例 #0 · 变体 0 + 可扫的 L2 旋转窗口 TargetRotation 0/16/32/48 MiB · 41.62 μs · problems/selu/variants/r390000_v2.cu
+- r390000 用例 #0 · 库 r409000_v2 CTA 跨步 tile + FlashInfer 的 ex2 + __stwb（TargetVectors 1/2/4） · 46.18 μs · problems/selu/variants/r390000_v0.cu
+- r390000 用例 #0 · 库 r409000_v2 CTA 跨步 tile + FlashInfer 的 ex2 + __stwb（TargetVectors 1/2/4） · 42.13 μs · problems/selu/variants/r390000_v0.cu
+- r390000 用例 #0 · 库 r409000_v2 CTA 跨步 tile + FlashInfer 的 ex2 + __stwb（TargetVectors 1/2/4） · 41.70 μs · problems/selu/variants/r390000_v0.cu
+- r390000 用例 #0 · 库 r409000_v2 CTA 跨步 tile + FlashInfer 的 ex2 + __stwb（TargetVectors 1/2/4） · 41.58 μs · problems/selu/variants/r390000_v0.cu
+- r390000 用例 #0 · 库 r409000_v2 CTA 跨步 tile + FlashInfer 的 ex2 + __stwb（TargetVectors 1/2/4） · 41.54 μs（本轮最快） · problems/selu/variants/r390000_v0.cu
+- r390000 用例 #0 · 库 r409000_v2 CTA 跨步 tile + FlashInfer 的 ex2 + __stwb（TargetVectors 1/2/4） · 41.63 μs · problems/selu/variants/r390000_v0.cu
+- r390000 用例 #0 · 库 r409000_v2 CTA 跨步 tile + FlashInfer 的 ex2 + __stwb（TargetVectors 1/2/4） · 41.63 μs · problems/selu/variants/r390000_v0.cu
+- r390000 用例 #0 · 变体 0 + 可扫的 L2 旋转窗口 TargetRotation 0/16/32/48 MiB · 43.42 μs · problems/selu/variants/r390000_v2.cu
+- r987000 用例 #0 · 直接复用库r390000_v0的K=1、32MiB旋转CTA tile+exp2+stwb · 41.47 μs（本轮最快） · problems/selu/variants/r987000_v0.cu
+- r987000 用例 #0 · 新设计78-SM整波CTA+编译期跨grid静态条带、每条带独立预载/计算/写回，保留库数学与写策略 · 44.11 μs · problems/selu/variants/r987000_v1.cu
+- r987000 用例 #0 · 变体1主体+当前vLLM血缘冠军的float4 packed SELU(__expf近零分支)+流式stcs写策略。 · 44.05 μs · problems/selu/variants/r987000_v2.cu
+- r987000 用例 #0 · 直接复用库r390000_v0的K=1、32MiB旋转CTA tile+exp2+stwb · 46.21 μs · problems/selu/variants/r987000_v0.cu
+- r987000 用例 #0 · 直接复用库r390000_v0的K=1、32MiB旋转CTA tile+exp2+stwb · 42.02 μs · problems/selu/variants/r987000_v0.cu
+- r987000 用例 #0 · 直接复用库r390000_v0的K=1、32MiB旋转CTA tile+exp2+stwb · 41.55 μs · problems/selu/variants/r987000_v0.cu
+- r987000 用例 #0 · 直接复用库r390000_v0的K=1、32MiB旋转CTA tile+exp2+stwb · 41.57 μs · problems/selu/variants/r987000_v0.cu
+- r699000 用例 #0 · 冠军通用路径（CTA 跨步 tile + __expf + __stcs），扫 SmallVectors 1/2/4 × SmallRotation 16/32/48 · 38.69 μs · problems/selu/variants/r699000_v0.cu
+- r699000 用例 #0 · 同一主体，整 grid 按 tile 倒序（不做旋转） · 38.82 μs · problems/selu/variants/r699000_v1.cu
+- r699000 用例 #0 · 变体0 + FlashInfer ex2 数学（selu_exp2），保留 __stcs · 38.05 μs（本轮最快） · problems/selu/variants/r699000_v2.cu
+- r699000 用例 #0 · 冠军通用路径（CTA 跨步 tile + __expf + __stcs），扫 SmallVectors 1/2/4 × SmallRotation 16/32/48 · 43.62 μs · problems/selu/variants/r699000_v0.cu
+- r699000 用例 #0 · 冠军通用路径（CTA 跨步 tile + __expf + __stcs），扫 SmallVectors 1/2/4 × SmallRotation 16/32/48 · 38.54 μs · problems/selu/variants/r699000_v0.cu
+- r699000 用例 #0 · 冠军通用路径（CTA 跨步 tile + __expf + __stcs），扫 SmallVectors 1/2/4 × SmallRotation 16/32/48 · 39.79 μs · problems/selu/variants/r699000_v0.cu
+- r699000 用例 #0 · 冠军通用路径（CTA 跨步 tile + __expf + __stcs），扫 SmallVectors 1/2/4 × SmallRotation 16/32/48 · 43.38 μs · problems/selu/variants/r699000_v0.cu
+- r699000 用例 #0 · 变体0 + FlashInfer ex2 数学（selu_exp2），保留 __stcs · 39.97 μs · problems/selu/variants/r699000_v2.cu
+- r637000 用例 #0 · 当前冠军run_tiled<2,32,false>原样 · 38.58 μs · problems/selu/variants/r637000_v0.cu
+- r637000 用例 #0 · Oneflow-Inc/oneflow ApplyGeneric线性float4打包grid-stride循环+冠军数学/stcs · 47.34 μs · problems/selu/variants/r637000_v1.cu
+- r637000 用例 #0 · 变体1主体+flashinfer-ai/flashinfer血缘exp2数学+冠军stcs。 · 46.91 μs · problems/selu/variants/r637000_v2.cu
+- r637000 用例 #0 · 当前冠军run_tiled<2,32,false>原样 · 38.62 μs · problems/selu/variants/r637000_v0.cu
+- r637000 用例 #0 · 当前冠军run_tiled<2,32,false>原样 · 38.56 μs · problems/selu/variants/r637000_v0.cu
+- r637000 用例 #0 · 当前冠军run_tiled<2,32,false>原样 · 38.53 μs（本轮最快） · problems/selu/variants/r637000_v0.cu
+- r637000 用例 #0 · 当前冠军run_tiled<2,32,false>原样 · 38.56 μs · problems/selu/variants/r637000_v0.cu
+- r637000 用例 #0 · 当前冠军run_tiled<2,32,false>原样 · 38.61 μs · problems/selu/variants/r637000_v0.cu
+- r637000 用例 #0 · 变体1主体+flashinfer-ai/flashinfer血缘exp2数学+冠军stcs。 进入孵化期（46.91 vs 冠军 38.88 μs）

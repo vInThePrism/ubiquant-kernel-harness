@@ -17,7 +17,17 @@ def _cases(r: dict) -> dict[str, float]:
             for c in (r.get("cases") or []) if (c.get("median_us") or c.get("runtime_us"))}
 
 
+def _infra(r: dict) -> bool:
+    """SSH/GPU 不可达的轮次与候选无关，不进摘要（否则 agent 读到的是网络噪声）。"""
+    if r.get("decision") == "infra" or r.get("status") == "InfraError":
+        return True
+    reason = str(r.get("reason") or "").lower()
+    return r.get("status") == "DriverError" and r.get("backend") == "local" and any(
+        m in reason for m in ("broken pipe", "permission denied", "timed out", "connection", "mux_client"))
+
+
 def digest(rounds: list[dict], last_n: int = 8) -> str:
+    rounds = [r for r in rounds if not _infra(r)]
     if not rounds:
         return "（尚无历史）"
     lines, best, best_cases = [], None, {}

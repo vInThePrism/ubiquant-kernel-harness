@@ -1,0 +1,58 @@
+# 换写法轮的实测记录（驱动维护）
+- r510000 用例 #2 · 当前解 CTA 一行寄存器单读 256 线程 · 44.59 μs · problems/rms-norm/variants/r510000_v0.cu
+- r510000 用例 #2 · flashinfer RMSNormKernel 一行一 CTA 两遍（L2 重读，线程数扫描） · 44.34 μs（本轮最快） · problems/rms-norm/variants/r510000_v1.cu
+- r510000 用例 #2 · 冠军主体 + 持久 grid-stride 双行寄存器预取（SM×k CTA，线程数与 k 扫描） · 45.63 μs · problems/rms-norm/variants/r510000_v2.cu
+- r510000 用例 #2 · 当前解 CTA 一行寄存器单读 256 线程 · 44.42 μs · problems/rms-norm/variants/r510000_v0.cu
+- r510000 用例 #2 · 当前解 CTA 一行寄存器单读 256 线程 · 44.58 μs · problems/rms-norm/variants/r510000_v0.cu
+- r510000 用例 #2 · 当前解 CTA 一行寄存器单读 256 线程 · 44.46 μs · problems/rms-norm/variants/r510000_v0.cu
+- r510000 用例 #2 · 当前解 CTA 一行寄存器单读 256 线程 · 44.61 μs · problems/rms-norm/variants/r510000_v0.cu
+- r510000 用例 #2 · 当前解 CTA 一行寄存器单读 256 线程 · 44.45 μs · problems/rms-norm/variants/r510000_v0.cu
+- r510000 用例 #2 · 当前解 CTA 一行寄存器单读 256 线程 · 44.51 μs · problems/rms-norm/variants/r510000_v0.cu
+- r510000 用例 #2 · flashinfer RMSNormKernel 一行一 CTA 两遍（L2 重读，线程数扫描） · 44.59 μs · problems/rms-norm/variants/r510000_v1.cu
+- r385000 用例 #2 · 库 r510000_v1 flashinfer 一 CTA 一行两遍 L2 重读 · 53.46 μs · problems/rms-norm/variants/r385000_v0.cu
+- r385000 用例 #2 · NVIDIA/cutlass CTA norm 整行寄存器加载及 XOR 两级归约 · 44.45 μs（本轮最快） · problems/rms-norm/variants/r385000_v1.cu
+- r385000 用例 #2 · CUTLASS 归约 + QuACK/H1 共享暂存重读 · 56.98 μs · problems/rms-norm/variants/r385000_v2.cu
+- r385000 用例 #2 · 库 r510000_v1 flashinfer 一 CTA 一行两遍 L2 重读 · 66.78 μs · problems/rms-norm/variants/r385000_v0.cu
+- r385000 用例 #2 · 库 r510000_v1 flashinfer 一 CTA 一行两遍 L2 重读 · 52.69 μs · problems/rms-norm/variants/r385000_v0.cu
+- r385000 用例 #2 · 库 r510000_v1 flashinfer 一 CTA 一行两遍 L2 重读 · 49.97 μs · problems/rms-norm/variants/r385000_v0.cu
+- r385000 用例 #2 · 库 r510000_v1 flashinfer 一 CTA 一行两遍 L2 重读 · 48.93 μs · problems/rms-norm/variants/r385000_v0.cu
+- r385000 用例 #2 · NVIDIA/cutlass CTA norm 整行寄存器加载及 XOR 两级归约 · 44.67 μs · problems/rms-norm/variants/r385000_v1.cu
+- r872000 用例 #2 · 当前解 CTA 一行寄存器单读 256 线程（库 r510000_v0） · 44.59 μs · problems/rms-norm/variants/r872000_v0.cu
+- r872000 用例 #2 · 持久 CTA + cp.async.bulk 整行 STAGES 级预取环 + 寄存器 float4 写出（新结构，参考 quack smem 重读思路） · 48.34 μs · problems/rms-norm/variants/r872000_v1.cu
+- r872000 用例 #2 · 变体1 + 原地缩放后 cp.async.bulk bulk_group 整行写出（TMA 读写全异步） · 51.20 μs · problems/rms-norm/variants/r872000_v2.cu
+- r872000 用例 #2 · 当前解 CTA 一行寄存器单读 256 线程（库 r510000_v0） · 44.54 μs · problems/rms-norm/variants/r872000_v0.cu
+- r872000 用例 #2 · 当前解 CTA 一行寄存器单读 256 线程（库 r510000_v0） · 44.45 μs（本轮最快） · problems/rms-norm/variants/r872000_v0.cu
+- r872000 用例 #2 · 当前解 CTA 一行寄存器单读 256 线程（库 r510000_v0） · 44.53 μs · problems/rms-norm/variants/r872000_v0.cu
+- r872000 用例 #2 · 当前解 CTA 一行寄存器单读 256 线程（库 r510000_v0） · 44.56 μs · problems/rms-norm/variants/r872000_v0.cu
+- r872000 用例 #2 · 当前解 CTA 一行寄存器单读 256 线程（库 r510000_v0） · 44.67 μs · problems/rms-norm/variants/r872000_v0.cu
+- r665000 用例 #3 · 当前冠军/vLLM血缘 CTA整行寄存器单读 · 25.62 μs（本轮最快） · problems/rms-norm/variants/r665000_v0.cu
+- r665000 用例 #3 · 新设计 两kernel连续列拆行、部分和缓冲加独立并行输出 · 46.05 μs · problems/rms-norm/variants/r665000_v1.cu
+- r665000 用例 #3 · 变体1主体加QuACK/H1共享暂存输入的手法（独立CUDA实现，无参考代码复制）。所有列出参考均已移植，按换写法轮规则以新结构替代新仓库移植。 · 47.14 μs · problems/rms-norm/variants/r665000_v2.cu
+- r665000 用例 #3 · 当前冠军/vLLM血缘 CTA整行寄存器单读 · 25.62 μs · problems/rms-norm/variants/r665000_v0.cu
+- r665000 用例 #3 · 当前冠军/vLLM血缘 CTA整行寄存器单读 · 25.66 μs · problems/rms-norm/variants/r665000_v0.cu
+- r665000 用例 #3 · 当前冠军/vLLM血缘 CTA整行寄存器单读 · 25.62 μs · problems/rms-norm/variants/r665000_v0.cu
+- r665000 用例 #3 · 当前冠军/vLLM血缘 CTA整行寄存器单读 · 25.70 μs · problems/rms-norm/variants/r665000_v0.cu
+- r515000 用例 #3 · 当前冠军CTA整行寄存器单读，launch原样 · 25.52 μs（本轮最快） · problems/rms-norm/variants/r515000_v0.cu
+- r515000 用例 #3 · Oneflow-Inc/oneflow RmsNormBlockSMemImpl共享缓存结构 · 29.33 μs · problems/rms-norm/variants/r515000_v1.cu
+- r515000 用例 #3 · OneFlow主体+vLLM打包访存用于共享重读+现有grouped4096复制warp归约。kVariant=0/1/2，kCacheThreads=128/256/512，kPackWidth=1/2/4，共27组合 · 29.22 μs · problems/rms-norm/variants/r515000_v2.cu
+- r515000 用例 #3 · 当前冠军CTA整行寄存器单读，launch原样 · 25.63 μs · problems/rms-norm/variants/r515000_v0.cu
+- r515000 用例 #3 · 当前冠军CTA整行寄存器单读，launch原样 · 25.54 μs · problems/rms-norm/variants/r515000_v0.cu
+- r515000 用例 #3 · 当前冠军CTA整行寄存器单读，launch原样 · 25.63 μs · problems/rms-norm/variants/r515000_v0.cu
+- r515000 用例 #3 · 当前冠军CTA整行寄存器单读，launch原样 · 25.54 μs · problems/rms-norm/variants/r515000_v0.cu
+- r515000 用例 #3 · OneFlow主体+vLLM打包访存用于共享重读+现有grouped4096复制warp归约。kVariant=0/1/2，kCacheThreads=128/256/512，kPackWidth=1/2/4，共27组合 进入孵化期（29.22 vs 冠军 25.36 μs）
+- r948000 用例 #3 · S8/R8/min1(上轮最好) · 25.09 μs（本轮最快） · problems/rms-norm/variants/r948000_v0.cu
+- r948000 用例 #3 · S8/R8/min1(上轮最好) · 25.15 μs · problems/rms-norm/variants/r948000_v0.cu
+- r948000 用例 #3 · S9/R7/min6 · 28.82 μs · problems/rms-norm/variants/r948000_v1.cu
+- r948000 用例 #3 · S9/R7/min6 · 28.91 μs · problems/rms-norm/variants/r948000_v1.cu
+- r948000 用例 #3 · S7/R4/重读5/min7 · 30.78 μs · problems/rms-norm/variants/r948000_v2.cu
+- r948000 用例 #3 · S7/R4/重读5/min7 · 31.14 μs · problems/rms-norm/variants/r948000_v2.cu
+- r948000 用例 #3 · S6/R4/重读6/min8 · 30.24 μs · problems/rms-norm/variants/r948000_v3.cu
+- r948000 用例 #3 · S6/R4/重读6/min8 · 30.56 μs · problems/rms-norm/variants/r948000_v3.cu
+- r948000 用例 #3 · S4/R4/重读8/min8 · 30.11 μs · problems/rms-norm/variants/r948000_v4.cu
+- r948000 用例 #3 · S4/R4/重读8/min8 · 30.32 μs · problems/rms-norm/variants/r948000_v4.cu
+- r948000 用例 #3 · S8/R4/重读4/min6 · 29.92 μs · problems/rms-norm/variants/r948000_v5.cu
+- r948000 用例 #3 · S8/R4/重读4/min6 · 30.18 μs · problems/rms-norm/variants/r948000_v5.cu
+- r948000 用例 #3 · S5/R3/重读8/min8 · 28.00 μs · problems/rms-norm/variants/r948000_v6.cu
+- r948000 用例 #3 · S5/R3/重读8/min8 · 28.83 μs · problems/rms-norm/variants/r948000_v6.cu
+- r948000 用例 #3 · S7/R3/重读6/min7 · 29.22 μs · problems/rms-norm/variants/r948000_v7.cu
+- r948000 用例 #3 · S7/R3/重读6/min7 · 29.25 μs · problems/rms-norm/variants/r948000_v7.cu

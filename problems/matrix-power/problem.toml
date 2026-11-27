@@ -1,0 +1,6 @@
+contest = "practice-2026-11-25"
+lang = "cuda"
+solution = "problems/matrix-power/solution/solution.cu"
+base = 1000.0
+t_std_ms = 4.06652
+oracle = ["vendor/refs/siboehm__SGEMM_CUDA/src/kernels/10_kernel_warptiling.cuh", "vendor/refs/siboehm__SGEMM_CUDA/src/kernels/9_kernel_autotuned.cuh", "vendor/refs/siboehm__SGEMM_CUDA/src/kernels/12_kernel_double_buffering.cuh", "vendor/refs/siboehm__SGEMM_CUDA/src/runner.cu", "vendor/refs/NVIDIA__cutlass/examples/python/CuTeDSL/cute/hopper/kernel/dense_gemm/dense_gemm_persistent.py", "vendor/refs/NVIDIA__cutlass/examples/python/CuTeDSL/cute/hopper/kernel/attention/fmha.py"]

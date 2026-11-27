@@ -1,0 +1,45 @@
+{
+  "contest": "practice-2026-11-26",
+  "problem": "softmax",
+  "lang": "cuda",
+  "status": "ACCEPTED",
+  "source_sha": "10a6d90ee37f9b150e5ba3ab2126d9f4114b9f33a25550bb3c5360ba348b6ec0",
+  "file": "problems/softmax/scratch/platform_best.cu",
+  "imported_at": 1795682541.585891,
+  "total_us": 529.3,
+  "points": 929.1759,
+  "tests_passed": 7,
+  "tests_total": 7,
+  "submission_id": "cmwx2en090sej4u4vkmldnm6e",
+  "url": "https://competition.iquestlab.com/submissions/cmwx2en090sej4u4vkmldnm6e",
+  "cases": [
+    {
+      "name": "shape=(16, 128, 256), dim=1, dist=normal",
+      "runtime_us": 6.91
+    },
+    {
+      "name": "shape=(32, 512, 512), dim=2, dist=uniform",
+      "runtime_us": 23.2
+    },
+    {
+      "name": "shape=(8, 1024, 1024), dim=1, dist=normal",
+      "runtime_us": 29.52
+    },
+    {
+      "name": "shape=(64, 128, 128, 128), dim=2, dist=uniform",
+      "runtime_us": 304.83
+    },
+    {
+      "name": "shape=(4, 256, 256, 256), dim=3, dist=normal",
+      "runtime_us": 154.94
+    },
+    {
+      "name": "shape=(128, 10), dim=1, dist=normal",
+      "runtime_us": 2.94
+    },
+    {
+      "name": "shape=(256, 50, 50), dim=0, dist=uniform",
+      "runtime_us": 6.94
+    }
+  ]
+}

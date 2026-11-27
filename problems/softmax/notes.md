@@ -138,3 +138,143 @@
 - 预测 A轨539.3→535.5μs：#4 -4.0、#1 +0.4、#5 -0.2；无计数器，收益不确定。
 - 已失败的直接float4路径不等价本次一warp一行的标量参考；仍是明确的负向先验。
 - lint ok=true、violations=[]；preflight checked、rules=[]。未编译、未运行GPU或平台。
+
+## 本轮：H2 并行 shape 加载
+- 当前 #4 已走 warp 路径，H1 的 TMA 前提已变，本轮选 H2 公共固定开销假设。
+- ndim=2/3/4 按 host 元数据模板化，子组各 lane 独立加载一个 extent，再 shuffle 广播并展开乘积；其他 ndim 原逻辑回退。
+- kShapeLoadMode @sweep 0,1,2（普通/只读/volatile），kShapeGroup @sweep 4,8,16,32，共12组。
+- shape 仅读取合法轴；全部线程参与 shuffle；无数组动态索引、无共享内存、无新增 barrier。
+- 七例 width/outer/inner 与原版相同，FP32稳定softmax、地址映射、launch覆盖和任意大shape回退不变。
+- 全套筛选，不填 screen_case_index；预测A轨535.53→532.23μs，各例节省0.2–0.6μs，总3.3μs。
+- 此预测在H2原估计上沿，置信度低；若#5不省0.2μs或总改善不足1.61μs，停止此方向。
+- lint ok=true、violations=[]；preflight checked、rules=[]；未编译或GPU测试。
+
+- 本轮H1：#4有262144行，warp容量仅131072，实际回退到64线程/每CTA四行float4路径。
+- 改为非持久化单buffer TMA，扫描Rows 8/16/32、Threads 64/128/256、Grid 8192/32768/65536。
+- 默认每tile16行、128线程；每CTA一块有效tile，无预取或warp分工。
+- 沿用原TMA等待协议，所有读者完成后CTA同步，才允许下一tile覆盖共享内存。
+- 稳定FP32统计及输出映射保留；未对齐、非整tile形状回退；其余六例launch不变。
+- screen_case_index=4；预测A轨535.53→531.93μs（#4 -3.6μs），置信度低，需远程验证。
+- lint无violations，preflight checked且rules=[]；本机无编译/GPU结果。
+
+## 本轮：H3 小跨步加载与 max 解耦
+- 仅 #0/#6 的16B对齐路径：先加载完整寄存器tile，再以独立max链归约；指数、sum和写回保持原算法。
+- Pack扫描1/2/4，max链数扫描2/4/8/16，共12组；列宽分别为16×Pack、8×Pack，线程映射及16行组不变。
+- 所有循环完全展开，partial索引为编译期常量；空链为负无穷，尾列pack不越界。
+- H3原估计不足本轮门槛；结合缩短max链和改变并发tile数，预测#0 -1.7、#6 -1.5μs，置信度低。
+- A轨预测535.53→532.33μs；目标两例均接近各自实测拷贝下限，是乐观且可被逐例时间推翻的预测。
+- #0/#2共用kernel，可能间接受寄存器分配影响；不填screen_case_index，检查全套。
+- 稳定FP32 softmax、全部地址覆盖和未对齐回退保留；无新增同步、缓存或异步流水线。
+- lint ok=true、violations=[]；preflight checked、rules=[]；未编译或GPU测试。
+
+## 本轮：H1 #3 online短组统计后重读
+- 原#3实际命中strided_grid<128,128,64,8,4>，每线程16×4个值跨归约同步存活。
+- 仅替换128×128跨步对齐分派：短组FP32 online max/sum，shared合并统计后重读float4即时归一化。
+- kOnlineCols扫32/64/128，kOnlineGroupRows扫2/4/8/16，共12组；组长裁剪到线程持有步数。
+- 保留原128线程、16384 CTA和任意outer覆盖，非对齐及其他几何走原回退。
+- shared统计写后CTA同步；下一tile覆盖前CTA同步；没有异步流水线或跨调用数据缓存。
+- 风险为新增读取、指数与shared归约成本；高驻留仅是假设，未用静态聚合计数证明。
+- 预计同次A轨535.53→533.53μs，#3 -2.0μs；不直接与平台历史523.39μs比较。
+- #6与其共用kernel实例，资源变化可能间接影响，故全套筛选，不填screen_case_index。
+- 稳定FP32 max/exp/sum保留；各列与归约行精确覆盖，不依赖输入分布或种子。
+- lint ok=true、violations=[]；preflight checked、rules=[]；未编译或GPU测试。
+
+## 本轮：换写法轮 #3（slice_shape 三变体）
+- ndim>=4 非末轴改为独立 kernel slice_shape<kSliceThreads>，#6 仍用 device_shape<128,false> 384×128。
+- 变体 0=原 64 列×8 行组；1=kV1Cols(64/128)×kV1RowGroups(8/16/32) 整片映射，kV1Blocks 4096/8192/16384；2=变体1+ldcg/stcs。
+- 非 16B 对齐或其他几何的 ndim>=4 输入走 general_row 兜底（原未对齐 128×128 专用路径不再使用，正确但慢）。
+- launch_bounds(Threads) 保证 1024 线程配置可启动。lint/preflight 干净，未编译。
+
+## 本轮：#3 列所有权三变体
+- 0 保留冠军 strided_grid<128,128,64,8,4>；1 每线程保存完整128元素列；2 每warp独立负责8个归约行组。
+- 已列仓库均移植过，按换写法轮规则设计新结构；读 PyTorch SoftMax.cu 290–347，借鉴 x==1 列所有权。
+- 变体1结合 persistent 寄存器保存避免三遍读取；变体2结合当前打包访存和 PyTorch warp 内归约。
+- 仅 ndim>=4 非末轴、width=inner=128 且16B对齐进入三变体；其他几何保持通用兜底。
+- kVariant=0/1/2，kSliceBlocks=8192/16384/32768，kWarpPack=1/2/4；27组合，驱动可逐参数扫描。
+- 无新增异步流水线；变体2各warp独立，没有跨warp共享统计或barrier，循环无需CTA同步。
+- H1在线重读已被r13否定，本轮改测消除跨warp同步；寄存器压力/变窄访存是风险。
+- screen_case_index=3；预测同次A轨535.53→534.53μs，仅#3 -1.0μs，其他六例预测不变。
+- lint ok=true、violations=[]；preflight checked、rules=[]；本机未编译或GPU测试。
+
+## 本轮：换写法轮 #3（整片 TMA 流水）
+- kVariant 0=原strided_grid；1=persistent每SM一CTA，128×128切片64KiB bulk TMA入Stages级ring，shared列归约后float4写；2=1+__stcs。
+- 扫 kSliceThreads 256/512/1024、kSliceStages 2/3、kSliceChunks 1/4/16；动态smem≤224KiB，首次调用设置属性。
+- 协议：thread0 expect_tx+发TMA；全员try_wait parity；尾部__syncthreads后才覆盖buffer。
+- 非匹配ndim>=4形状在新kernel里走general_row兜底。lint/preflight干净，未编译。
+
+## 本轮：H2 完整warp多行寄存器批处理
+- #4原回退已经是float4+16-lane归约，本轮不重复宣称向量化或移除TMA收益。
+- 新映射每完整warp批处理Batch行，各lane两组float4；交错独立行加载/max/exp/sum，指数保留到归一化。
+- kBatchedThreads扫64/128/256，kBatchedRows扫1/2/3/4，共12组；grid由原覆盖容量和每CTA行数推导。
+- 仅last且ndim>=4、width=256、16B对齐进入新路径；其余六例原实例和launch不变。
+- FP32稳定softmax，单次输入读与输出写；完整warp参与shuffle，尾行仅屏蔽访存，无shared或异步同步。
+- 风险：Batch增大寄存器压力，完整warp行归约多一次shuffle；独立链和调度收益仅是假设。
+- screen_case_index=4；预测同次A轨535.53→534.73μs（#4 -0.8μs），低于全套保留门槛仍交候选。
+- lint ok=true、violations=[]；preflight --check-only checked、rules=[]；本机未编译或GPU测试。
+
+## 本轮：换写法轮 #2（cluster 拆归约轴）
+- device_shape 主体抽成 shape_body；新增 cluster_shape<ClusterN,Cols,Stream>（__cluster_dims__，256 线程）。
+- 变体0=原512×256 strided_grid<1024,1024,16,32,2>；1=QuACK cluster_n拆行，DSMEM交换列max/sum；2=1+ldcg/stcs。
+- 扫 kClusterN 2/4/8、kClusterCols 16/32/64（Pack 2/4/4）、kClusterCtas 1024/2048/4096。
+- 条件 width==1024 且 inner%Cols==0 且对齐；否则走 shape_body<256,false> 兜底（#0 在变体1/2下也走这里，grid变大）。
+- 同步：__syncthreads合并warp partial→cluster.sync→读远程max→…→cluster.sync→读远程sum；末尾cluster.sync。
+- screen_case_index=2；预测#2 -2.0、#0 +0.3。lint/preflight干净，未编译。
+
+## 本轮：换写法轮 #2 shared驻留与成对统计
+- 0=当前冠军16列32行组float2；1=shared保存输入及指数；2=shared保存输入+QuACK warp max/sum成对合并后重算输出指数。
+- 已列仓库均移植过，按规则变体1设计新结构；仅阅读QuACK reduce.py 271–370，借鉴统计对合并算法，无逐行复制。
+- kResidentCols扫2/4/8，kResidentPack扫1/2/4（Pack裁剪到列宽），含变体共27组合。
+- 线程数仍256，行组=256/(Cols/Pack)，精确覆盖1024行；shared数据最大32KiB，统计另占512B。
+- 变体1两次统计CTA屏障；变体2一次统计CTA屏障；每tile末尾屏障防止覆盖尚未读完的shared。
+- 仅原width=inner=1024且16B对齐路径改变，8B对齐和非对齐保留旧路径；任意形状兜底保留。
+- #0共用kernel，可能受资源分配间接影响；不宣称已降低实际寄存器数或提高驻留，需看远程编译产物。
+- screen_case_index=2；预测同次A轨535.53→534.53μs，#2 -1.0μs，其余预测不变。
+- lint ok=true、violations=[]；preflight --check-only checked、rules=[]；本机未编译或GPU测试。
+
+## 本轮：换写法轮 #2 OneFlow独立warp列组
+- 0=冠军原strided_grid与launch；1=OneFlow SoftmaxWarpImpl寄存器缓存+warp归约的strided适配；2=1+PyTorch persistent双行批处理。
+- 只读OneFlow softmax.cuh 223–309；解文件头保留Apache-2.0许可说明与来源。
+- kVariant扫0/1/2，kColumnPack扫1/2/4，kColumnBlocks扫256/512/1024，共27组合，按驱动规则可逐参扫。
+- 每warp持有Pack个独立列，lane分担1024归约元素，保存指数单遍读写；没有shared统计、CTA屏障或异步拷贝。
+- 仅原width=inner=1024路径启用；非对齐保留旧路径，所有其他几何保留原有兜底。
+- #0共用kernel实例，grid与资源变化可能影响；其余五个用例原实例与launch不变。
+- 风险：跨步sector利用率下降，Batch×Pack增大寄存器活值或产生spill；不能仅凭取消屏障推断加速。
+- screen_case_index=2；预测同次A轨534.8→533.8μs，#2 -1.0μs，其他用例预测不变。
+- lint ok=true、violations=[]；preflight --check-only checked、rules=[]；未在本机编译或GPU验证。
+
+## 本轮：#2 常驻 grid + 跨 tile L2 预取
+- 假设：#2 每 SM 2 CTA 锁步，exp/屏障阶段无读请求导致 HBM 空泡；尾波仅 44 CTA。
+- strided_grid 加 Prefetch 模板参数：处理当前 tile 前对下一 tile(tile+gridDim) 每行 2 个 32B sector 发 prefetch.global.L2（每线程 8 条）。
+- 仅 width=inner=1024 且 8B 对齐路径启用；ndim3/dim1 launch grid 改为 kWideBlocks（#0 只有 64 tile，不受影响）。
+- 扫 kStridedPrefetch 0/1/2（无/L2/L2::evict_last）x kWideBlocks 128/156/256/512，共 12 组。
+- screen_case_index=2；预测 #2 -2.5 μs，总 532.3。lint/preflight 干净，未编译。
+
+## 本轮：OneFlow 孵化 1/3，warp 内列组布局
+- 保留独立warp统计、寄存器缓存指数与单遍输入；相邻lane分配相邻列pack，其余lane位分担归约轴。
+- kColumnLanes=2/4/8 × kColumnPack=1/2 × kColumnBlocks=78/156/312/512，共24组合。
+- launch保持原1024×256；仅oneflow_columns内部屏蔽超出活动grid的CTA，其余路径launch不改。
+- 每warp覆盖ColumnLanes×Pack列，shuffle offset仅取≥ColumnLanes，不混合独立列。
+- Width=Inner=1024且对齐才命中；列组整除Inner，归约步数精确覆盖1024，输出无重叠。
+- 无shared统计、CTA屏障或异步拷贝；每线程活值随列组增加，spill/驻留下降是主要风险。
+- 偏离insights H1/H2：本轮指定孵化#2的OneFlow路径，不能改#3/#4结构。
+- screen_case_index留空；相对挑战者#2 98.62预测83.62μs，总587.5μs（按同次冠军534.8估算）。
+- lint/preflight静态检查通过；本机未编译、未进行GPU正确性或计时。
+
+## 本轮：OneFlow 孵化 2/3，online 统计 + 部分寄存器缓存
+- 诊断：lanes=8 时每线程缓存 256 值 → 255 寄存器、spill、1 CTA/SM。
+- 新 oneflow_online<Lanes,Chunk,Cached>：分块 online max/sum，warp 内成对合并 (m,s)；Pack 固定 1。
+- 前 Cached 步留寄存器，其余第二遍从 L2 重读后 __expf(x-m)*inv 写出。
+- warp 交错映射 group=warp*kColumnBlocks+blockIdx，活动 CTA 间列组均衡；多余 CTA 直接返回。
+- 扫 Lanes 4/8 × Blocks 156/312 × Chunk 16/32 × Cached 0/32/64 = 24 组。
+- 预测 #2 43.5→~33 μs；lint/preflight 干净，未编译。
+
+## 本轮：NVIDIA online-softmax 强制移植
+- 读取指定 benchmark/README/LICENCE，文件头保留完整 NVIDIA BSD-3-Clause。
+- 移植 MD/reduce_md_op 与 online_softmax 两遍扫描，保持一 CTA 一行、标量访存和默认256线程。
+- CUB 替换为 warp shuffle + shared partial + CTA 屏障；不引入异步流水线。
+- 独立 Online 模板实例，跨步路径与小分类行分派保持原实例。
+- 扫 Scope 0/1/2、Threads 32/64/256、CoverageMultiplier 1/2/4，共27组；默认仅 #1。
+- 设备 shape 适配：固定 grid 覆盖，超额 CTA 返回，覆盖不足使用原路径，无行持久化循环。
+- 当前默认预测 #1 +6.5μs，总541.3μs；相较冠军增加读流量，低活值收益尚无实测。
+- screen_case_index 留空，按移植轮要求全套比较。
+- lint ok=true/violations=[]；preflight checked/rules=[]；本机未编译及GPU验证。

@@ -270,3 +270,31 @@
 - Threads 改为模板参数；GenThreads 128/256/512 × GenExp2 × MidExp2(#1) × BigThreads 256/512，共 24 组合。
 - 默认值与冠军逐字节等价；#2 保持 <256,2,32,true> 原样；加 __launch_bounds__(Threads)。
 - lint ok；无 screen_case_index（涉及多分派）；预测 386.4 μs。
+
+## 本轮：H1 目标 CTA 粒度扫描（2026-11-26）
+- #1 MidThreads 128/256/512 × MidVectors 1/2/4；#2 OddThreads 128/256/512 × OddVectors 1/2/4。
+- 合计81组合，驱动按规则逐参数扫后合并；各分派256线程/2向量为冠军对照。
+- #0/#3/#4 分派和模板实例不变；#2本来已是H1要求恢复的原路径，无误路由可修。
+- 只验证H1，不重复notes已有的H2显式L2策略尝试；预计A轨总384.82 μs，#1 -0.45、#2 -0.05。
+- 常数、近零分支、非对齐/尾部/零尺寸处理保持；不依赖输入分布或缓存输入结果。
+- lint ok、violations=[]；preflight checked、rules=[]；无screen_case_index，编译/正确性/性能待H20驱动。
+
+## 本轮：孵化 1/3，#0 OneFlow 循环挑战者调优（2026-11-26）
+- 诊断：16384 CTA×256 线程、每线程每迭代 1 个 float4，在途读少；顺序遍历，无冠军的尾部优先顺序。
+- 改为每迭代先发 TargetUnroll 个 CTA 合并 float4 读再计算写回；TargetReverse 倒序遍历 chunk。
+- 扫 TargetThreads 128/256/512 × TargetUnroll 1/2/4/8 × TargetReverse 0/1（24 组合）；kVariant=2 固定。
+- 余量 pack 用普通 grid-stride，标量尾部仍走 run_tiled 兜底；其他分派不变。lint ok。
+
+## 本轮：孵化2/3，#0 OneFlow适度CTA复用
+- 仅缩小OneFlow启动grid，每CTA平均处理TargetGridChunks个chunk，保留打包循环、数学和读写策略。
+- Threads 64/128/256 × Unroll 1/2 × GridChunks 1/2/4/8，共24组合；128/2/1为前代对照。
+- grid充足且无smem/同步；调度成本可摊薄仅是假设，历史持久循环失败使置信度低。
+- 默认128/2/2仍有8192 CTA；其他四分派不变，保留全部尾部及非对齐兜底。
+- 预测相对挑战者前代#0 -0.15 μs、总386.95 μs；screen_case_index留空。
+- lint ok、violations=[]；preflight checked、rules=[]；GPU验证待驱动。
+
+## 本轮：孵化3/3，#0 OneFlow 挑战者加冠军式旋转顺序
+- 诊断：GridChunks=1 时每 CTA 只做 1 个 chunk，和冠军的差别只剩顺序（整体倒序 vs 32 MiB 尾部旋转）、线程数、数学路径。
+- TargetReverse 换成 TargetRotationMiB：0=整体倒序（前代最优），16/32/48=先做末尾 R MiB，其余按顺序。
+- 扫 RotationMiB 0/16/32/48 × Threads 64/128/256 × kVariant 1/2，共 24 组合；Unroll=2、GridChunks=1 固定。
+- 其他四个分派不变；lint ok。若最优仍比冠军慢 >0.3 μs，就放弃 OneFlow 写法。

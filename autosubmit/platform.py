@@ -453,6 +453,54 @@ class PlatformExecutor:
         return {"contest": contest, "problem": problem, "lang": lang, "url": self.page.url,
                 "statement": self.page.inner_text("main"), "starter": starter, "html": self.page.content()}
 
+    def list_submissions(self, contest: str, problem: str, limit: int = 60) -> list[dict[str, Any]]:
+        """本账号在这道题上的提交列表（My submissions），每项含 submission_id、状态、总时间、语言文本。"""
+        self.open_problem(contest, problem)
+        btn = self.page.get_by_role("button", name="My submissions")
+        if btn.count():
+            btn.first.click()
+            self.page.wait_for_timeout(2000)
+        links = self.page.locator("a[href*='/submissions/']")
+        try:
+            links.first.wait_for(timeout=20_000)
+        except Exception:
+            return []
+        rows = []
+        for i in range(min(links.count(), limit)):
+            link = links.nth(i)
+            sub_id = parsers.parse_submission_id(link.get_attribute("href") or "")
+            if not sub_id:
+                continue
+            text = link.inner_text()
+            rows.append({"submission_id": sub_id, "lang": parsers.parse_list_language(text),
+                         **parsers.parse_submission_list_item(text)})
+        return rows
+
+    def read_submission_source(self, sub_id: str) -> dict[str, Any]:
+        """提交详情加完整源码。详情页代码框是虚拟滚动，innerText 只有可见几行，所以从 Monaco 模型读。"""
+        res = self.read_submission(sub_id)
+        code = ""
+        for _ in range(10):
+            try:
+                models = self.page.evaluate(
+                    "() => window.monaco ? window.monaco.editor.getModels().map(m => m.getValue()) : []")
+            except Exception:
+                models = []
+            code = max(models or [""], key=len)
+            if code.strip():
+                break
+            self.page.wait_for_timeout(1000)
+        if not code.strip():
+            try:  # 退路：点 Copy code，从剪贴板读
+                self._ctx.grant_permissions(["clipboard-read", "clipboard-write"], origin=BASE_URL)
+                self.page.get_by_role("button", name="Copy code").first.click()
+                self.page.wait_for_timeout(500)
+                code = self.page.evaluate("() => navigator.clipboard.readText()") or ""
+            except Exception:
+                code = ""
+        res["source"] = code
+        return res
+
     def read_submission(self, sub_id: str) -> dict[str, Any]:
         url = f"{BASE_URL}/submissions/{sub_id}"
         self.page.goto(url, wait_until="domcontentloaded")

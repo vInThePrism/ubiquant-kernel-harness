@@ -1,0 +1,6 @@
+contest = "practice-2026-11-26"
+lang = "cuda"
+solution = "problems/selu/solution/solution.cu"
+base = 1000.0
+t_std_ms = 0.383264
+oracle = ["vendor/refs/vllm-project__vllm/csrc/activation_kernels.cu", "vendor/refs/vllm-project__vllm/csrc/cuda_vec_utils.cuh", "vendor/refs/vllm-project__vllm/LICENSE", "vendor/refs/Oneflow-Inc__oneflow/oneflow/core/ep/common/primitive/unary_functor.h", "vendor/refs/Oneflow-Inc__oneflow/oneflow/core/ep/cuda/primitive/elementwise_unary.cu", "vendor/refs/Oneflow-Inc__oneflow/oneflow/core/cuda/elementwise.cuh"]

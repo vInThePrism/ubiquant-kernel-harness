@@ -1,0 +1,6 @@
+contest = "practice-2026-11-25"
+lang = "cuda"
+solution = "problems/max-pool-3d/solution/solution.cu"
+base = 1000.0
+t_std_ms = 3.9048
+oracle = ["vendor/refs/pytorch__pytorch/aten/src/ATen/native/cuda/DilatedMaxPool3d.cu", "vendor/refs/pytorch__pytorch/aten/src/ATen/native/cuda/DilatedMaxPool2d.cu"]

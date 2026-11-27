@@ -41,7 +41,7 @@ def test_hybrid_screen_uses_local_parent_only():
     st = driver.State(best_total_us=100, best_local_us=40)
     with patch.object(driver, "local_eval", return_value=accepted(42)), patch.object(driver, "platform_eval") as plat:
         res = driver.evaluate(None, Path("kernel"), "local+platform", st, .08)
-    assert res["screen_decision"] == "tie"
+    assert res["screen_decision"] == "lose"
     plat.assert_not_called()
 
 

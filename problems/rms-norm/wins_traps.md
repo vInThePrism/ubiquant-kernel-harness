@@ -5,6 +5,10 @@
 - (81.5 μs) 待复验：短行的瓶颈是每行在途量与 CTA 同步延迟，warp-per-row 应保留为 N=1024 的分派。
 
 ## traps
+- [无效] 短行（#0 N=1024、#1 N=4096）离下限最远（57%/77%），本轮把 N=1024 的 warp-per-row 泛化为子 warp 行组（每行 8/16/32 lane，每 lane 32/16/8 个  → 所有用例都没变：这个资源不是瓶颈
+- [无效] H1：仅16384连续长行移植OneFlow整行共享缓存，并比较打包共享访问/复制归约组合；缩短输入寄存器驻留，低置信度预计最佳写法省0.2 us。 → 所有用例都没变：这个资源不是瓶颈
+- [无效] 仅对 N=16384 比较冠军与两阶段拆行，使归约和输出解耦、增加写出 CTA 并缩短寄存器驻留；共享暂存组合尝试提前发出输出阶段的输入读取，低置信度预计最佳写法省 0.2 us。 → 所有用例都没变：这个资源不是瓶颈
+- [lose] 待复验：#3 差距不在调度粒度或驻留，转向写路径或接受接近下限。
 - [lose] 待复验：异步 bulk 预取也无法缩小 #2 差距，说明 8192 档已受 HBM 读写混合效率限制，停止该档数据流类改动。
 - [无效] 仅对连续 N=8192 行比较 L2 重读、CUTLASS 整行寄存器加载和共享暂存三种数据流，测试 H1 的缩短寄存器生命周期是否改善吞吐；低置信度预期总计节省 0.3 us。 → 所有用例都没变：这个资源不是瓶颈
 - [无效] 对 N=8192 档放 3 种写法：冠军寄存器单读、flashinfer 式低寄存器两遍（第二遍从 L2 重读）、持久 CTA 逐行软件流水（读下一行与本行归约/写出重叠），预期最佳写法省 0–1.5 us。 → 所有用例都没变：这个资源不是瓶颈
@@ -17,5 +21,3 @@
 - [lose] 待复验：回滚本改动，降低同 CTA 行间读写交错的优先级；结合 Rows=1 对照、寄存器和 spill 判断额外同步、驻留或已有带宽饱和是否抵消收益。
 - [lose] 待复验：回滚流式写出，降低 L2 输出保留优先级的收益假设优先级，后续考虑 CTA 内加载/写出重叠。
 - [lose] 待复验：回滚四链累加，优先检验带宽或写路径瓶颈，不能凭静态 FMA 链继续认定计算依赖为主因。
-- [lose] 待复验：Single-wave residency does not pay for the L2 re-read. Treat the tail as non-limiting and look instead at load/store overlap within a CTA, or at write-path cache hints.
-- [lose] 待复验：The tail and occupancy are not limiting; the gap to the floor is per-SM bandwidth or launch overhead, so look at the 1024x1024 launch/overhead path and the load/store overlap inside a CTA instead.

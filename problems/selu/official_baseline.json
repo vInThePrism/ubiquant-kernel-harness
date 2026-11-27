@@ -1,0 +1,35 @@
+{
+  "contest": "practice-2026-11-26",
+  "problem": "selu",
+  "lang": "cuda",
+  "status": "ACCEPTED",
+  "source_sha": "eae71138fea96b23fa045f1f6f8d53ace1414842436ddb958d0e233b44559e81",
+  "total_us": 392.99,
+  "points": 975.2451,
+  "tests_passed": 5,
+  "tests_total": 5,
+  "submission_id": "cmwx4vqjb1gaff453yvxakbir",
+  "url": "https://competition.iquestlab.com/submissions/cmwx4vqjb1gaff453yvxakbir",
+  "cases": [
+    {
+      "name": "4096x4096",
+      "runtime_us": 40.06
+    },
+    {
+      "name": "6144x4096",
+      "runtime_us": 58.69
+    },
+    {
+      "name": "4096x7168",
+      "runtime_us": 67.55
+    },
+    {
+      "name": "4096x8192",
+      "runtime_us": 77.18
+    },
+    {
+      "name": "8192x8192",
+      "runtime_us": 149.5
+    }
+  ]
+}

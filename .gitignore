@@ -45,3 +45,13 @@ archive/autosubmit_limits.json
 
 # 第三方参考 kernel（harness.refs 按 problems/*/refs.toml 的固定 commit 检出）
 vendor/refs/
+
+# 本地运行数据（体积大、含平台/榜单数据，不进仓库）
+archive/evidence/
+archive/experience/
+archive/failures/
+archive/references/
+archive/leaderboard/
+archive/rounds*.jsonl
+_to_delete/
+/round_report.md

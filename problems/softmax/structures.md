@@ -1,0 +1,51 @@
+# 换写法轮的实测记录（驱动维护）
+- r757000 用例 #3 · 当前解 strided_grid<128,128,64,8,4> 128 线程 16384 CTA（复用） · 304.10 μs · problems/softmax/variants/r757000_v0.cu
+- r757000 用例 #3 · 整片 128 列/CTA（或 64 列）× kV1RowGroups 行组，float4，CTA 数可扫（新结构：改变一片交给 CTA 的方式与每线程活值） · 386.99 μs · problems/softmax/variants/r757000_v1.cu
+- r757000 用例 #3 · 变体 1 + __ldcg 输入 / __stcs 输出流式 hint（vLLM/QuACK 式 streaming 组合） · 386.88 μs · problems/softmax/variants/r757000_v2.cu
+- r757000 用例 #3 · 当前解 strided_grid<128,128,64,8,4> 128 线程 16384 CTA（复用） · 304.11 μs · problems/softmax/variants/r757000_v0.cu
+- r757000 用例 #3 · 当前解 strided_grid<128,128,64,8,4> 128 线程 16384 CTA（复用） · 303.81 μs（本轮最快） · problems/softmax/variants/r757000_v0.cu
+- r757000 用例 #3 · 当前解 strided_grid<128,128,64,8,4> 128 线程 16384 CTA（复用） · 303.97 μs · problems/softmax/variants/r757000_v0.cu
+- r757000 用例 #3 · 当前解 strided_grid<128,128,64,8,4> 128 线程 16384 CTA（复用） · 303.86 μs · problems/softmax/variants/r757000_v0.cu
+- r757000 用例 #3 · 当前解 strided_grid<128,128,64,8,4> 128 线程 16384 CTA（复用） · 303.86 μs · problems/softmax/variants/r757000_v0.cu
+- r757000 用例 #3 · 当前解 strided_grid<128,128,64,8,4> 128 线程 16384 CTA（复用） · 304.02 μs · problems/softmax/variants/r757000_v0.cu
+- r175000 用例 #3 · 当前冠军/库r757000_v0的64列8行组float4跨warp归约 · 303.94 μs · problems/softmax/variants/r175000_v0.cu
+- r175000 用例 #3 · 新结构，借鉴pytorch SpatialSoftMax x==1列所有权并保留persistent寄存器指数 · 358.64 μs · problems/softmax/variants/r175000_v1.cu
+- r175000 用例 #3 · 当前strided_tile打包主体结合pytorch persistent warp内归约，每warp独立列tile。已列参考仓库均移植过，按规则变体1采用新结构。 · 310.00 μs · problems/softmax/variants/r175000_v2.cu
+- r175000 用例 #3 · 当前冠军/库r757000_v0的64列8行组float4跨warp归约 · 307.17 μs · problems/softmax/variants/r175000_v0.cu
+- r175000 用例 #3 · 当前冠军/库r757000_v0的64列8行组float4跨warp归约 · 329.17 μs · problems/softmax/variants/r175000_v0.cu
+- r175000 用例 #3 · 当前冠军/库r757000_v0的64列8行组float4跨warp归约 · 303.87 μs · problems/softmax/variants/r175000_v0.cu
+- r175000 用例 #3 · 当前冠军/库r757000_v0的64列8行组float4跨warp归约 · 303.71 μs（本轮最快） · problems/softmax/variants/r175000_v0.cu
+- r629000 用例 #3 · 库 r175000_v0/r757000_v0 strided_grid<128,128,64,8,4> 16384×128 · 303.71 μs（本轮最快） · problems/softmax/variants/r629000_v0.cu
+- r629000 用例 #3 · 新结构 persistent每SM一CTA，整片64KiB bulk TMA多级环形缓冲+shared列归约（TMA写法沿用解内tma_load） · 775.14 μs · problems/softmax/variants/r629000_v1.cu
+- r629000 用例 #3 · 变体1 + __stcs流式输出（vLLM/QuACK式streaming） · 349.55 μs · problems/softmax/variants/r629000_v2.cu
+- r629000 用例 #3 · 库 r175000_v0/r757000_v0 strided_grid<128,128,64,8,4> 16384×128 · 303.86 μs · problems/softmax/variants/r629000_v0.cu
+- r629000 用例 #3 · 库 r175000_v0/r757000_v0 strided_grid<128,128,64,8,4> 16384×128 · 303.90 μs · problems/softmax/variants/r629000_v0.cu
+- r629000 用例 #3 · 库 r175000_v0/r757000_v0 strided_grid<128,128,64,8,4> 16384×128 · 303.81 μs · problems/softmax/variants/r629000_v0.cu
+- r629000 用例 #3 · 库 r175000_v0/r757000_v0 strided_grid<128,128,64,8,4> 16384×128 · 303.90 μs · problems/softmax/variants/r629000_v0.cu
+- r629000 用例 #3 · 库 r175000_v0/r757000_v0 strided_grid<128,128,64,8,4> 16384×128 · 303.89 μs · problems/softmax/variants/r629000_v0.cu
+- r898000 用例 #2 · 当前解 strided_grid<1024,1024,16,32,2> 单CTA一列tile（复用） · 31.23 μs · problems/softmax/variants/r898000_v0.cu
+- r898000 用例 #2 · quack cluster拆行（ClusterN个CTA分摊1024行，DSMEM交换列max/sum，寄存器保存指数单遍读写） · 82.94 μs · problems/softmax/variants/r898000_v1.cu
+- r898000 用例 #2 · 变体1 + vLLM/QuACK式 __ldcg/__stcs 流式hint · 80.66 μs · problems/softmax/variants/r898000_v2.cu
+- r898000 用例 #2 · 当前解 strided_grid<1024,1024,16,32,2> 单CTA一列tile（复用） · 31.28 μs · problems/softmax/variants/r898000_v0.cu
+- r898000 用例 #2 · 当前解 strided_grid<1024,1024,16,32,2> 单CTA一列tile（复用） · 31.25 μs · problems/softmax/variants/r898000_v0.cu
+- r898000 用例 #2 · 当前解 strided_grid<1024,1024,16,32,2> 单CTA一列tile（复用） · 31.07 μs · problems/softmax/variants/r898000_v0.cu
+- r898000 用例 #2 · 当前解 strided_grid<1024,1024,16,32,2> 单CTA一列tile（复用） · 31.23 μs · problems/softmax/variants/r898000_v0.cu
+- r898000 用例 #2 · 当前解 strided_grid<1024,1024,16,32,2> 单CTA一列tile（复用） · 31.07 μs · problems/softmax/variants/r898000_v0.cu
+- r898000 用例 #2 · 当前解 strided_grid<1024,1024,16,32,2> 单CTA一列tile（复用） · 31.04 μs（本轮最快） · problems/softmax/variants/r898000_v0.cu
+- r898000 用例 #2 · 当前解 strided_grid<1024,1024,16,32,2> 单CTA一列tile（复用） · 31.07 μs · problems/softmax/variants/r898000_v0.cu
+- r459000 用例 #2 · 库r898000_v0等价当前strided_grid单CTA列tile · 31.30 μs · problems/softmax/variants/r459000_v0.cu
+- r459000 用例 #2 · 新结构shared驻留输入/指数+当前PyTorch式warp与CTA归约 · 45.95 μs · problems/softmax/variants/r459000_v1.cu
+- r459000 用例 #2 · 变体1主体结合Dao-AILab/quack reduce.py 271–370的warp max/sum成对缩放合并，shared保存原值并重算输出指数。 · 43.68 μs · problems/softmax/variants/r459000_v2.cu
+- r459000 用例 #2 · 库r898000_v0等价当前strided_grid单CTA列tile · 31.30 μs · problems/softmax/variants/r459000_v0.cu
+- r459000 用例 #2 · 库r898000_v0等价当前strided_grid单CTA列tile · 31.38 μs · problems/softmax/variants/r459000_v0.cu
+- r459000 用例 #2 · 库r898000_v0等价当前strided_grid单CTA列tile · 31.26 μs（本轮最快） · problems/softmax/variants/r459000_v0.cu
+- r459000 用例 #2 · 库r898000_v0等价当前strided_grid单CTA列tile · 31.34 μs · problems/softmax/variants/r459000_v0.cu
+- r714000 用例 #2 · 当前冠军strided_grid<1024,1024,16,32,2>及原launch · 31.15 μs · problems/softmax/variants/r714000_v0.cu
+- r714000 用例 #2 · 新移植Oneflow-Inc/oneflow SoftmaxWarpImpl寄存器缓存与warp归约、strided LOAD/STORE适配 · 98.62 μs · problems/softmax/variants/r714000_v1.cu
+- r714000 用例 #2 · 变体1主体+PyTorch PersistentSoftmax的双逻辑行WARP_BATCH批处理。 · 121.25 μs · problems/softmax/variants/r714000_v2.cu
+- r714000 用例 #2 · 当前冠军strided_grid<1024,1024,16,32,2>及原launch · 31.14 μs · problems/softmax/variants/r714000_v0.cu
+- r714000 用例 #2 · 当前冠军strided_grid<1024,1024,16,32,2>及原launch · 31.30 μs · problems/softmax/variants/r714000_v0.cu
+- r714000 用例 #2 · 当前冠军strided_grid<1024,1024,16,32,2>及原launch · 31.20 μs · problems/softmax/variants/r714000_v0.cu
+- r714000 用例 #2 · 当前冠军strided_grid<1024,1024,16,32,2>及原launch · 31.07 μs（本轮最快） · problems/softmax/variants/r714000_v0.cu
+- r714000 用例 #2 · 当前冠军strided_grid<1024,1024,16,32,2>及原launch · 31.17 μs · problems/softmax/variants/r714000_v0.cu
+- r714000 用例 #2 · 新移植Oneflow-Inc/oneflow SoftmaxWarpImpl寄存器缓存与warp归约、strided LOAD/STORE适配 进入孵化期（98.62 vs 冠军 30.94 μs）

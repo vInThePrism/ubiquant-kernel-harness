@@ -1,0 +1,46 @@
+# 本题的强参考（harness.refs 生成；fetch 写入 commit 与 license）。
+
+[[ref]]
+repo = "tensara/problems"
+role = "spec"
+paths = ["problems/matrix-power/def.py", "problems/matrix-power/problem.md"]
+why = "平台题目定义与参考实现（Tensara 同源）：签名、dtype、测试 shape、容差。无许可证，只读。"
+commit = "5adad3f4874dadf554aa20a7eed5c3aa52e1e08a"
+license = "NONE"
+status = "ok"
+
+[[ref]]
+repo = "siboehm/SGEMM_CUDA"
+role = "seed"
+paths = ["src/kernels/10_kernel_warptiling.cuh", "src/kernels/9_kernel_autotuned.cuh", "src/kernels/12_kernel_double_buffering.cuh", "src/runner.cu"]
+why = "关键词兜底：FP32 SGEMM，纯 CUDA 无依赖，warptiling 版约 cuBLAS 90%+。FP32 矩阵乘/幂/批量 GEMM 的首选种子。MIT。"
+commit = "5a7dcc513d951ba764d51bc9d587b3163f3a894d"
+license = "MIT"
+status = "ok"
+
+[[ref]]
+repo = "NVIDIA/cutlass"
+role = "oracle"
+paths = ["examples/python/CuTeDSL/cute/hopper/kernel/dense_gemm/dense_gemm_persistent.py", "examples/python/CuTeDSL/cute/hopper/kernel/attention/fmha.py", "examples/python/CuTeDSL/cute/hopper/kernel/cta_norm/cta_norm.py", "examples/python/CuTeDSL/cute/hopper/kernel/grouped_gemm/grouped_gemm.py", "examples/27_ampere_3xtf32_fast_accurate_tensorop_gemm/27_ampere_3xtf32_fast_accurate_tensorop_gemm.cu"]
+why = "关键词兜底：NVIDIA 官方 Hopper CuTe DSL 示例（平台支持 CuTe DSL 4.3.5）与 3xTF32（用 tensor core 做 FP32 精度 GEMM）。BSD-3。"
+commit = "5c179edeb3e2abd0dd1da18bd1aa88ee98e4f8ee"
+license = "BSD-3-Clause"
+status = "ok"
+
+[[ref]]
+repo = "Bruce-Lee-LY/cuda_hgemm"
+role = "seed"
+paths = ["src/mma/mma_async_stage4.cu", "src/mma/mma_async_stage3.cu", "src/common/common.h"]
+why = "FP16 tensor core GEMM（mma.sync + ldmatrix + cp.async 多级流水），自包含；容差允许 FP16 计算（见 insights.md H1）"
+commit = "0d26c2e4415ab0d0af5a6bfae301275c608d46b4"
+license = "MIT"
+status = "ok"
+
+[[ref]]
+repo = "pranjalssh/fast.cu"
+role = "oracle"
+paths = ["h100/matmul/matmul_10.cuh", "h100/matmul/matmul_11.cuh", "h100/matmul/matmul_12.cuh"]
+why = "H100 BF16 wgmma+TMA GEMM 手写实现（insights.md H2）"
+commit = "2dfe5e26aecfd9e5f27bf9d5837deea01acda24b"
+license = "MIT"
+status = "ok"

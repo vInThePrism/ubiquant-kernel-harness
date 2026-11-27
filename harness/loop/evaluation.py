@@ -22,13 +22,59 @@ def decide(result: dict, best_total_us: float | None, margin: float) -> str:
     return "lose"
 
 
-def run_evaluation(file, incumbent, mode, st, margin, measure, gpu_lock):
+def submit_bar_us(reference: float, samples=()) -> float:
+    """A 轨上候选至少要比冠军快多少 μs 才送平台。默认 0：同一次调用里比冠军快就交。
+
+    2026-11-26 起不卡门槛（排行榜上差距 4–17%，提交名额用不完）。要恢复门槛：
+    HARNESS_SUBMIT_MIN_PCT=0.3 HARNESS_SUBMIT_MIN_US=0.5 HARNESS_SUBMIT_USE_SPREAD=1。
+    """
+    pct = float(os.getenv("HARNESS_SUBMIT_MIN_PCT", "0")) / 100
+    floor = float(os.getenv("HARNESS_SUBMIT_MIN_US", "0"))
+    spread = 0.0
+    if os.getenv("HARNESS_SUBMIT_USE_SPREAD") == "1":
+        values = [v for v in samples if isinstance(v, (int, float))]
+        spread = max(values) - min(values) if len(values) >= 2 else 0.0
+    return max(pct * reference, floor, spread)
+
+
+def case_bar_us(reference: float) -> float:
+    """单用例预筛的门槛。默认 0：目标用例比冠军同用例快就跑全套。"""
+    pct = float(os.getenv("HARNESS_SUBMIT_MIN_PCT", "0")) / 100
+    return max(pct * reference, float(os.getenv("HARNESS_SUBMIT_MIN_CASE_US", "0")))
+
+
+def per_case_gain(result: dict) -> float:
+    """逐用例比较，剔除变化在抖动范围内的用例后，候选合计比冠军省多少 μs（负数=更慢）。
+
+    只改了目标用例时，没改动的用例在同一次调用里也会各抖 ±0.5%，总时间可能把真实提升盖掉
+    （2026-11-26 rms-norm：#3 快 0.56 μs/2.2%，总时间只快 0.48 μs）。抖动阈值 HARNESS_CASE_NOISE_PCT（默认 1%）。
+    """
+    ref = {c.get("name"): c.get("median_us") for c in result.get("reference_cases") or []}
+    noise = float(os.getenv("HARNESS_CASE_NOISE_PCT", "1")) / 100
+    gain, counted = 0.0, 0
+    for case in result.get("cases") or []:
+        r, t = ref.get(case.get("name")), case.get("median_us")
+        if not isinstance(r, (int, float)) or not isinstance(t, (int, float)) or r <= 0:
+            continue
+        d = r - t
+        if abs(d) >= max(noise * r, 0.1):
+            gain += d
+            counted += 1
+    return gain if counted else 0.0
+
+
+def run_evaluation(file, incumbent, mode, st, margin, measure, gpu_lock, *, before_platform=None, targeted=None):
     """Screen locally, confirm against the incumbent, then return the decision evidence."""
     if mode != "platform":
         with gpu_lock:
+            if targeted is not None:
+                screen = targeted()
+                if screen.get("screen_decision") != "keep":
+                    return screen
             local = measure("local", file, "candidate")
             local["backend"] = "local"
-            if mode == "local" and decide(local, st.best_total_us, margin) == "keep" and st.best_total_us:
+            if (mode == "local" and incumbent is not None and st.best_total_us
+                    and decide(local, st.best_total_us, margin) == "keep"):
                 # B-A-A-B. Each sample runs the trusted checker and all performance cases.
                 parent = incumbent
                 a1 = measure("local", parent, "incumbent")
@@ -45,10 +91,23 @@ def run_evaluation(file, incumbent, mode, st, margin, measure, gpu_lock):
                 local["paired_reference_us"] = min(a1["total_us"], a2["total_us"])
             if mode == "local" or decide(local, st.best_local_us, margin) == "invalid":
                 return local
-            gate = decide(local, st.best_local_us, margin)
+            # 有同一次调用里重测的冠军时只和它比；否则退回基线时测到的冠军时间。
+            reference = local.get("reference_total_us") or st.best_local_us
+            samples = getattr(st, "champion_samples", None)
+            if samples is not None and local.get("reference_total_us"):
+                samples.append(local["reference_total_us"])
+            bar = submit_bar_us(reference, samples or ()) if reference else 0.0
+            gate = decide(local, reference, bar / reference if reference else 0)
+            if gate != "keep" and bar == 0 and per_case_gain(local) > 0:
+                gate = "keep"
+                local["gate_rule"] = f"逐用例：剔除 ±1% 内的抖动后省 {per_case_gain(local):.2f} μs"
+            local["screen_reference_us"] = reference
+            local["submit_bar_us"] = bar
             if gate != "keep":
                 return {**local, "screen_decision": gate}
-    result = measure("platform", file, "candidate")
+    result = before_platform() if before_platform is not None else None
+    if result is None:
+        result = measure("platform", file, "candidate")
     result["backend"] = "platform"
     if mode == "local+platform":
         result["local_total_us"] = local["total_us"]

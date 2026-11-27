@@ -1,0 +1,64 @@
+# 本题的强参考（harness.refs 生成；fetch 写入 commit 与 license）。
+
+[[ref]]
+repo = "tensara/problems"
+role = "spec"
+paths = ["problems/rms-norm/def.py", "problems/rms-norm/problem.md"]
+why = "平台题目定义与参考实现（Tensara 同源）：签名、dtype、测试 shape、容差。无许可证，只读。"
+commit = "5adad3f4874dadf554aa20a7eed5c3aa52e1e08a"
+license = "NONE"
+status = "ok"
+
+[[ref]]
+repo = "vllm-project/vllm"
+role = "seed"
+paths = ["csrc/layernorm_kernels.cu", "csrc/quantization/vectorization_utils.cuh", "csrc/cub_helpers.h"]
+why = "Apache-2.0 的纯 CUDA rms_norm_kernel（每行一个 block、float4 读取、FP32 累加，最易移植，本题上的性能未测）；移植时去掉 torch/vLLM 头文件和 weight，用手写 warp shuffle + smem 归约代替 cub::BlockReduce，向量读写内联（假设对齐时仍需处理未对齐指针和 N%4 尾部），eps=1e-5 加在根号内；原版 block 上限为 256/1024 且超出部分循环读取，需检查输入是否读了两遍，大 N 应在寄存器或 smem 中保留整行，避免二次访问 HBM。"
+commit = "5b5b371e3217550c79da02b8dd8bd3f1e3859324"
+license = "Apache-2.0"
+status = "ok"
+
+[[ref]]
+repo = "Dao-AILab/quack"
+role = "oracle"
+paths = ["quack/rmsnorm.py", "quack/rmsnorm_config.py", "quack/reduce.py"]
+why = "Apache-2.0 的 CuTe DSL 带宽优化实现，支持 FP32；SM90 FP32 前向配置为 128 线程，N=1024/4096/8192/16384 时 threads_per_row=32/64/128/128、cluster_n=1，N=16384 经 smem 重读。依赖 torch 和多个 quack.* 模块，不能直接提交，只借鉴分块、cp.async 搬运和归约结构；其参数未在本题实测。"
+commit = "ed35b5402b9cf8c068a8fea8b7ad5ca414cf134c"
+license = "Apache-2.0"
+status = "ok"
+
+[[ref]]
+repo = "NVIDIA/cutlass"
+role = "related"
+paths = ["examples/python/CuTeDSL/cute/hopper/kernel/cta_norm/cta_norm.py"]
+why = "BSD-3 的 Hopper CuTe DSL 单文件示例（每行一个 CTA、128-bit 访存、warp butterfly + smem 归约），比 quack 易读，可作 CuTe 路线骨架；含 torch 和 weight 须移除，其 RMS 公式的 eps 位置与本题一致。"
+commit = "5c179edeb3e2abd0dd1da18bd1aa88ee98e4f8ee"
+license = "BSD-3-Clause"
+status = "ok"
+
+[[ref]]
+repo = "flashinfer-ai/flashinfer"
+role = "related"
+paths = ["include/flashinfer/norm.cuh"]
+why = "Apache-2.0 的 CUDA RMSNormKernel（每行一个 block、向量化、两级归约、sm_90 PDL），可对照归约和长行循环写法；依赖 flashinfer/trtllm 头文件，且未确认实例化了 FP32，PDL 还需配套的 launch 属性。"
+commit = "d0cbb476cf4041a619523c325109b4d51f2a45f1"
+license = "Apache-2.0"
+status = "ok"
+
+[[ref]]
+repo = "Oneflow-Inc/oneflow"
+role = "seed"
+paths = ["oneflow/core/cuda/rms_norm.cuh", "oneflow/core/cuda/layer_norm.cuh", "oneflow/user/kernels/rms_norm_gpu_kernel.cu"]
+why = "Apache-2.0；同算子 CUDA 实现按 N<=1024 走 warp 寄存器路径，大行走 pack=4/2/1 的共享内存缓存与 occupancy 分派，失败回退重读路径，覆盖本题全部宽度；提取 FP32 非 affine 前向及 load/store、归约辅助，去掉框架注册和 inv_rms 输出，将 CUB BlockReduce 改为自包含 shuffle+shared 归约，保留 eps=1e-5，可作为 H20 首选移植种子但尚无本题性能实测。"
+commit = "25c8978c1c8b1371ef6aa4187dae4495bd233c35"
+license = "Apache-2.0"
+status = "ok"
+
+[[ref]]
+repo = "NVIDIA/apex"
+role = "seed"
+paths = ["csrc/layer_norm_cuda_kernel.cu"]
+why = "BSD-3-Clause（仓库 LICENSE）；cuApplyRMSNorm 已支持 gamma=nullptr 的无权重前向，四元素展开累加、warp shuffle 与跨 warp 共享内存归约提供不同于 OneFlow 缓存路径的简单备选；只提取 T/U/V=float、rms_only=true 的设备函数和共享内存辅助，移除 ATen/type_shim/static_switch 与 dtype 分派，删去 invvar 写出并接入本题指针签名，保持 eps=1e-5，无 CUTLASS/CuTe 依赖且未核实本题 H20 耗时。"
+commit = "4db540366dd9e3c1545825550685f630e3efbe01"
+license = "BSD-3-Clause"
+status = "ok"

@@ -1,8 +1,8 @@
 你是 GPU 算子优化 agent，本轮只做一件事：对 `{solution}` 提出并实现**一个**改动假设，让平台 H20 上的总 GPU 时间更短，同时保持正确。
 
-先读：`AGENTS.md`、`{problem_dir}/insights.md`、`{problem_dir}/notes.md`、`{problem_dir}/wins_traps.md`。题面看 `{problem_dir}/spec/problem_latex.md`（公式是 LaTeX）；语义与容差以 `vendor/refs/tensara__problems/problems/{slug}/def.py`（评测实际运行的参考实现）为准，题面公式可能有笔误。
+解文件全文、insights、wins_traps、notes 末尾、题面（公式是 LaTeX）和 `def.py` 已附在本 prompt 末尾的「本题资料」里，**不要再用工具读它们**。语义与容差以 `def.py`（评测实际运行的参考实现）为准，题面公式可能有笔误。只有需要看参考实现、失败语料或其他候选时才去读文件。
 
-**每次提交名额都很贵（每题只有几次）**：本轮只做预期能把总耗时降低 ≥10% 的结构性改动（算法、精度方案、数据搬运方式、tensor core 路径），按 insights.md 的排序来；unroll、swizzle、launch 参数这类微调只在结构已经到位后才值得做。正确性优先：改完逐条核对 def.py 的语义和所有测试参数。
+**每次提交名额都很贵（每题只有几次）**：{search_policy} 结构性改动包括算法、精度方案、数据搬运方式和 tensor core 路径，按 insights.md 的排序来；unroll、swizzle、launch 参数这类微调只在结构已经到位后才值得做。正确性优先：改完逐条核对 def.py 的语义和所有测试参数。
 
 ## 题目
 - 平台题目：`{contest}/{slug}`；语言：**{lang}**（只用 CUDA C++ 或 CuTe DSL，不用 Triton）
@@ -19,7 +19,7 @@
 {champions}
 
 ## 分析结论
-读 `{problem_dir}/insights.md`（由反思轮维护）。**本轮从其中"下一步假设"选一条实现**；首次无 insights 时根据逐形状耗时提出自己的 H0（包括预期受益形状和反证）；若有充分理由偏离，在报告里说明。
+看末尾附上的 insights.md（由反思轮维护）。**本轮从其中"下一步假设"选一条实现**；首次无 insights 时根据逐形状耗时提出自己的 H0（包括预期受益形状和反证）；若有充分理由偏离，在报告里说明。
 
 {directive}
 
@@ -47,6 +47,8 @@ falsifier: <哪项观测会推翻这个解释；无计数器时可用逐 shape �
 change_class: <tiling|pipeline|tensor-core|fusion|memory-layout|launch|precision-split|shape-dispatch|other>
 from_insight: <选用的假设编号，如 H1；未选则写 none 并说明原因>
 predicted_total_us: <你预测的总时间（μs），只写数字>
+variants: <仅换写法轮：每个 kVariant 编号是什么写法，如 0=warp 一行单遍; 1=CTA 一行两遍; 2=cluster 拆行>
+predicted_cases: <逐用例预测的变化，如 #3:-5.0 #4:-2.0（μs，负=变快）；没把握的用例不写>
 conclusion_if_win: <一句话>
 conclusion_if_loss: <一句话>
 milestone_decision: <仅里程碑模式：本轮实现的决策 id，如 D0.1；否则省略>

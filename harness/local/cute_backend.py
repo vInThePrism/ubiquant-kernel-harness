@@ -3,7 +3,8 @@
 参数绑定与平台一致（tensara engine/utils.py: cast_to_cute + cute.compile(solution, *parameters)）：
 张量用 from_dlpack(t, assumed_align=16)，标量原样传 Python 值，cute.compile 不带额外选项。
 编译目标由 CuTe DSL 自己按本机 GPU 决定（需要覆盖时用 CuTe DSL 的环境变量，而不是改这里）。"""
-from contextlib import chdir
+from contextlib import contextmanager
+import os
 import subprocess
 from .compiler import sass_instructions
 import hashlib
@@ -13,6 +14,16 @@ import sys
 import tempfile
 
 from harness.lint.rules import lint
+
+
+@contextmanager
+def chdir(path):
+    previous = Path.cwd()
+    os.chdir(path)
+    try:
+        yield
+    finally:
+        os.chdir(previous)
 
 
 class CandidateError(RuntimeError):

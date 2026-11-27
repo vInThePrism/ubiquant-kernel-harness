@@ -1,4 +1,4 @@
-"""稳定的提交层 CLI：python -m autosubmit {auto|login|fetch|submit|run|read} ...
+"""稳定的提交层 CLI：python -m autosubmit {auto|login|fetch|submit|run|read|import-best} ...
 
 输出一行 JSON 到 stdout，并把记录追加到 archive/platform_results.jsonl。接口见 autosubmit/CONTRACT.md。
 """
@@ -52,6 +52,37 @@ def fetch_to_repo(contest: str, problem: str, lang: str, profile: Path, headless
             "problem_toml": "created" if created else "kept", "base_found": base}
 
 
+def import_best(ex, contest: str, problem: str, lang: str, repo: Path = REPO_ROOT, tries: int = 5) -> dict:
+    """把平台上本账号最快的 Accepted 提交写成 problems/<slug>/scratch/platform_best.* 与 official_baseline.json。"""
+    rows = ex.list_submissions(contest, problem)
+    accepted = [r for r in rows if r.get("status") == "ACCEPTED" and r.get("lang") in (lang, None)]
+    if not accepted:
+        return {"status": "NONE", "problem": problem, "listed": len(rows)}
+    accepted.sort(key=lambda r: r.get("total_us") or float("inf"))
+    reasons = []
+    for row in accepted[:tries]:
+        detail = ex.read_submission_source(row["submission_id"])
+        code = detail.pop("source", "")
+        if detail.get("status") != "ACCEPTED" or not code.strip():
+            reasons.append(f"{row['submission_id']}: {detail.get('status')} / 源码 {len(code)} 字符")
+            continue
+        if detail.get("tests_total") and detail.get("tests_passed") != detail["tests_total"]:
+            reasons.append(f"{row['submission_id']}: 用例未全过")
+            continue
+        folder = repo / "problems" / problem
+        (folder / "scratch").mkdir(parents=True, exist_ok=True)
+        source = folder / "scratch" / ("platform_best" + (".cu" if lang == "cuda" else ".py"))
+        source.write_text(code, encoding="utf-8")
+        record = {"contest": contest, "problem": problem, "lang": lang, "status": "ACCEPTED",
+                  "source_sha": hashlib.sha256(source.read_bytes()).hexdigest(),
+                  "file": str(source.relative_to(repo)), "imported_at": time.time(),
+                  **{k: detail.get(k) for k in ("total_us", "points", "tests_passed", "tests_total",
+                                                "submission_id", "url", "cases") if detail.get(k) is not None}}
+        (folder / "official_baseline.json").write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n")
+        return {"status": "IMPORTED", **{k: record.get(k) for k in ("problem", "total_us", "submission_id", "file")}}
+    return {"status": "NO_SOURCE", "problem": problem, "reasons": reasons}
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["auto"]:
@@ -81,6 +112,13 @@ def main(argv=None) -> int:
     p_read.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
     p_read.add_argument("--headless", action="store_true", default=DEFAULT_HEADLESS)
 
+    p_imp = sub.add_parser("import-best", help="从 My submissions 取本账号这道题最快的 Accepted 提交及其源码（不提交）")
+    p_imp.add_argument("--contest", required=True)
+    p_imp.add_argument("--problem", required=True)
+    p_imp.add_argument("--lang", choices=["cuda", "cute"], required=True)
+    p_imp.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
+    p_imp.add_argument("--headless", action="store_true", default=DEFAULT_HEADLESS)
+
     p_fetch = sub.add_parser("fetch", help="抓取题面与起始代码到 problems/<slug>/spec/（不提交）")
     p_fetch.add_argument("url", nargs="?", help="题目网址，如 https://.../contests/<contest>/problems/<slug>")
     p_fetch.add_argument("--contest")
@@ -104,6 +142,19 @@ def main(argv=None) -> int:
             user = ex.wait_login(args.contest, say=lambda m: print(m, file=sys.stderr))
         print(json.dumps({"status": "LOGGED_IN", "user": user}))
         return 0
+
+    if args.cmd == "import-best":
+        try:
+            # 只读操作，不占评测锁；单独一把锁避免并行种子同时拉起后台浏览器。
+            with eval_lock(Path.home() / ".iquest-read.lock", timeout_s=240), \
+                    PlatformExecutor(args.profile, headless=args.headless) as ex:
+                res = import_best(ex, args.contest, args.problem, args.lang)
+        except PlatformError as e:
+            res = {"status": "HARNESS_ERROR", "error": str(e)}
+        except Exception as e:
+            res = {"status": "HARNESS_ERROR", "error": f"{type(e).__name__}: {e}"}
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("status") == "IMPORTED" else 1
 
     if args.cmd == "read":
         with PlatformExecutor(args.profile, headless=args.headless) as ex:

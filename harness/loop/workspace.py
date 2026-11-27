@@ -29,6 +29,13 @@ RATE_LIMITED = ("429 Too Many Requests", "rate limit exceeded", "Rate limit reac
 QUOTA_GONE = ("hit your", "usage limit", "out of usage credits", "OAuth session expired", "Failed to authenticate",
               "Please run /login", "quota exceeded")
 QUOTA_RC = 77
+# agent 自己连不上模型服务（Mac 断网、休眠、代理掉线）：与候选无关，驱动按 infra 处理并等网络恢复。
+# 2026-11-26 实测：断网 3.5 小时里 codex 每 18 秒失败一次，被当成 496 个正常失败轮。
+NETWORK_DOWN = ("error sending request", "Reconnecting... 5/5", "workspace routing discovery failed",
+                "Network is unreachable", "Could not resolve host", "getaddrinfo", "ENOTFOUND", "ECONNREFUSED",
+                "ETIMEDOUT", "API Error: Connection", "Unable to connect to API", "fetch failed",
+                "stream disconnected before completion", "dns error")
+NETWORK_RC = 78
 
 
 @contextmanager
@@ -59,8 +66,10 @@ def run_limited(cmd, cwd, log: Path, timeout: int, retries: int = 3) -> int:
     for attempt in range(retries + 1):
         with agent_slot(), log.open("a" if attempt else "w") as f:
             env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+            from . import agent_env   # 精简环境：不加载个人插件 / skills / MCP（省 token）
+            run_cmd, env = agent_env.prepare(list(cmd), env)
             try:
-                proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=f, stderr=subprocess.STDOUT,
+                proc = subprocess.Popen(run_cmd, cwd=cwd, env=env, stdout=f, stderr=subprocess.STDOUT,
                                         start_new_session=True)
             except OSError as e:
                 print(e, file=f)
@@ -75,9 +84,12 @@ def run_limited(cmd, cwd, log: Path, timeout: int, retries: int = 3) -> int:
                 except ProcessLookupError:
                     pass
                 proc.wait()
+                agent_env.finished(run_cmd)
         tail = log.read_text(errors="ignore")[-6000:]
         if any(k in tail for k in QUOTA_GONE):
             return QUOTA_RC
+        if rc and rc not in (124,) and any(k in tail for k in NETWORK_DOWN):
+            return NETWORK_RC
         if rc and any(k in tail for k in RATE_LIMITED) and attempt < retries:
             time.sleep(60 * (attempt + 1))
             continue
@@ -103,7 +115,10 @@ def session(repo, inputs, outputs, cmd, timeout, log, *, overrides=None, destina
             shutil.copyfile(source, root / rel)
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)
         before = snapshot(root)
+        from . import progress
+        progress.session_started(cmd, log, root)
         rc = run_limited(cmd, root, log, timeout)
+        progress.record_session(cmd, log, root, rc)
         if rc == 127:
             return 127
         after = snapshot(root)

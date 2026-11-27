@@ -1,0 +1,31 @@
+{
+  "contest": "practice-2026-11-26",
+  "problem": "rms-norm",
+  "lang": "cuda",
+  "status": "ACCEPTED",
+  "source_sha": "7ebb3e69f24b93be67418d091027e37732d5d5145a052448f2f7176978483435",
+  "total_us": 82.58,
+  "points": 1009.4035,
+  "tests_passed": 4,
+  "tests_total": 4,
+  "submission_id": "cmwx2bb730rbx63wott18cwvu",
+  "url": "https://competition.iquestlab.com/submissions/cmwx2bb730rbx63wott18cwvu",
+  "cases": [
+    {
+      "name": "shape=(1024, 1024)",
+      "runtime_us": 5.87
+    },
+    {
+      "name": "shape=(1024, 4096)",
+      "runtime_us": 12.45
+    },
+    {
+      "name": "shape=(2048, 8192)",
+      "runtime_us": 40.88
+    },
+    {
+      "name": "shape=(512, 16384)",
+      "runtime_us": 23.38
+    }
+  ]
+}

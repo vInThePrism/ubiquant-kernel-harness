@@ -247,3 +247,56 @@
 - 所有尾行线程参与同步，仅有效行访问全局内存；共享存储不复用。
 - 预计A轨87.2→86.9 us，#1 -0.3 us，低置信度；寄存器增长可能回退。
 - lint violations=[]；preflight --check-only checked、rules=[]；远端负责实际编译、正确性及计时。
+
+## 本轮：N=16384 cluster 拆行（screen #3）
+- 新 rms_norm_cluster_kernel：__cluster_dims__(CLUSTER)，每 CTA N/CLUSTER 列寄存器单读，DSMEM 交换 warp 部分和。
+- 同步：cluster arrive/wait 发布部分和；读完远端后 arrive，写出后 wait 再退出（保护 smem 生命周期）。
+- 扫 kCluster16384 1/2/4/8 x kThreads16384 128/256/512（12 组合）；删除未用 kThreads4096。
+- 预测 #3 -0.8 us，低置信度；lint/preflight 无 error。
+
+## 本轮换写法：N=16384 两阶段拆行（screen #3）
+- 0=冠军整行寄存器单读；1=两kernel连续列拆行；2=1加输出阶段共享暂存提前加载。
+- 所有参考均已移植，本轮采用新结构；不重复r32的cluster/DSMEM协议。
+- 扫variant 0/1/2、split 4/8/16、threads 128/256/512，共27组合；变体0保留固定冠军配置。
+- 部分和临时缓冲只复用分配，每次调用全部重算；同流kernel顺序发布数据。
+- 变体2 barrier发布共享输入，无异步拷贝、无buffer覆盖。
+- FP32平方和、除N后加1e-5、rsqrt缩放；其他行宽及通用兜底不变。
+- 预计A轨总计87.1→86.9 us，仅#3 -0.2 us；新增启动和输入重读可能回退。
+- lint violations=[]；preflight --check-only checked、rules=[]；编译、正确性和计时交远端。
+
+## 换写法轮：N=16384 读写重叠 / 访问提示（screen #3）
+- 0=冠军整行寄存器单读；1=持久 CTA（每 SM 2/3/4，occupancy 截断）+ 下一行寄存器预取双缓冲；2=冠军 + ld.nc.L1::no_allocate.L2::256B 读 + kStoreHint(st.cs)。
+- 动机：512 CTA 单波全驻留，全局先只读后只写；持久版让读写交错。
+- 变体 1 warp_sums 奇偶双缓冲，单 barrier/行，每 warp 自行归约部分和。
+- 删除未用 kThreads4096；sweep kVariant×kThreads16384(256/512/1024)×kPersistCtasPerSm×kStoreHint。
+- 预测 #3 -0.2 us，低置信度；lint violations=[]，preflight rules=[]。
+
+## 本轮换写法：16384 OneFlow共享缓存（screen #3）
+- 0=冠军原样；1=新移植OneFlow RmsNormBlockSMemImpl；2=其主体加vLLM式打包共享重读及现有线程组复制归约。
+- 只读参考269-394行；解文件头保留Apache-2.0许可文本及来源，移除框架load/store与inv_rms输出。
+- 扫variant 0/1/2、threads 128/256/512、pack 1/2/4，共27组合；冠军不受新增配置影响。
+- 全局单读单写，64 KiB动态共享显式opt-in；同步发布输入及部分和，无异步协议、无buffer覆盖。
+- #0/#1/#2及通用兜底保持；FP32平方和/N后加1e-5、rsqrt缩放。
+- 预测官方总计81.4→81.2 us，仅#3 -0.2 us，低置信度；共享容量和额外读写可能回退。
+- lint violations=[]；preflight checked、rules=[]；实际编译、正确性、计时由远端完成。
+
+## 本轮：短行子 warp 行组 + 访问提示（全套，无 screen）
+- N=1024 warp_row 泛化为 LANES=8/16/32 lane 每行，一 warp 4/2/1 行；越界行留在 warp 内参与 full-mask shuffle，不访存。
+- 新增 load4/store4：kLoadHint=1 用 ld.global.nc.L1::no_allocate.L2::256B，kStoreHint=1 用 st.global.cs；只用于 1024/4096 kernel。
+- 删除未使用的 kThreads4096。扫 lanes×warps(1,2)×load×store=24 组合；默认值与冠军等价。
+- 预测 #0 -0.2、#1 -0.1 μs，低置信度；lint/preflight 无 error。
+
+## 孵化轮1：16384部分共享缓存
+- 保持OneFlow打包共享缓存与复制归约，仅将行首1/1、1/2、1/4暂存共享，其余寄存器保留。
+- 动态共享64/32/16 KiB；输入全局单读，输出单写；原barrier发布缓存及部分和，无异步协议。
+- 扫threads=128/256/512、pack=1/2/4、cacheParts=1/2/4，共27组合；其他分派不变。
+- 假设64 KiB限制驻留；额外寄存器可能抵消收益。预计#3相对挑战者29.22降0.8 us，低置信度。
+- 官方口径估计总84.5 us；screen_case_index留空，按孵化轮要求全套比较。
+- lint violations=[]；preflight checked、rules=[]；编译、正确性及性能待远端H20。
+
+## 孵化轮2：16384三段缓存（共享+寄存器+L2重读）
+- 诊断：256线程48寄存器→寄存器限每SM 5 CTA，512 CTA=1.31波；单波需≥7 CTA/SM，整行64KB放不下。
+- 每线程16个float4迭代拆为S个共享、R个寄存器、其余在缩放后从全局重读（本CTA刚读过，应命中L2）。
+- __launch_bounds__(256, MINB)压寄存器；变体(S,R,MINB)：0=8,8,1(上轮最好)；1=9,7,6；2=7,4,7；3=6,4,8；4=4,4,8；5=8,4,6；6=5,3,8；7=7,3,7。
+- kRereadCs 0/1：重读用__ldg或__ldcs；共16组合。删除旧非combined/pack路径与未用kThreads4096。
+- 单barrier发布部分和，无异步协议；lint/preflight无error。预测#3 -0.5 μs（低置信度，L2重读或溢出可能抵消）。

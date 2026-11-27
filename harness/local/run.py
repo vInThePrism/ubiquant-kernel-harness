@@ -70,12 +70,13 @@ def cuda_backend(src, arch):
     return prepare
 
 
-def check(prepare, spec, seeds=None, holdout=None) -> dict:
+def check(prepare, spec, seeds=None, holdout=None, case_index=None) -> dict:
     if seeds is None:
         seeds = [secrets.randbits(32) for _ in range(2)]
     if not spec.CASES:
         raise ValueError("empty performance case list")
-    cases = list(getattr(spec, "CHECK_CASES", [])) + list(spec.CASES)
+    cases = ([spec.CASES[case_index]] if case_index is not None else
+             list(getattr(spec, "CHECK_CASES", [])) + list(spec.CASES))
     results = []
     workload = [(case, s, False) for case in cases for s in seeds]
     if holdout:
@@ -126,7 +127,102 @@ def check(prepare, spec, seeds=None, holdout=None) -> dict:
     return {"ok": all(r["ok"] for r in results), "cases": results}
 
 
-def bench(prepare, spec, iters: int = 100, warmup: int = 5) -> dict:
+def timing_policy():
+    """kernel：只计 solution（默认，与平台逐用例时间吻合）；zero：清零也计入（FAQ 字面口径）。"""
+    timing = os.getenv("HARNESS_TIMING", "kernel")
+    if timing not in ("kernel", "zero"):
+        raise ValueError("HARNESS_TIMING must be kernel or zero")
+    cycles = int(os.getenv("HARNESS_LAUNCH_SLEEP_CYCLES", "200000"))  # H20 约 1.98 GHz，≈100 μs
+    if cycles and not hasattr(torch.cuda, "_sleep"):
+        cycles = 0
+    return timing, max(0, cycles)
+
+
+def traffic_bytes(args, out_idx) -> int:
+    """理论最少 HBM 流量：每个输入张量读一次、每个输出写一次（不计 <4 KB 的元数据张量）。"""
+    total = 0
+    for i, a in enumerate(args):
+        if isinstance(a, torch.Tensor) and a.is_cuda:
+            size = a.numel() * a.element_size()
+            if size >= 4096 or i in out_idx:
+                total += size
+    return total
+
+
+def copy_floor_us(nbytes: int, sleep_cycles: int, iters: int = 30) -> float | None:
+    """实测下限：同样流量（读 n/2 + 写 n/2）的显存到显存拷贝耗时。与 solution 用同一种计时方法。
+    访存受限的 kernel 很难比它更快；大用例约为标称带宽的 90%，小用例里包含启动与延迟开销。"""
+    half = nbytes // 2
+    if half < 1024 or os.getenv("HARNESS_COPY_FLOOR", "1") == "0":
+        return None
+    src = torch.empty(half, dtype=torch.uint8, device="cuda")
+    dst = torch.empty_like(src)
+    st, en = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+    dst.copy_(src)
+    times = []
+    for _ in range(iters):
+        torch.cuda.synchronize()
+        if sleep_cycles:
+            torch.cuda._sleep(sleep_cycles)
+        st.record()
+        dst.copy_(src)
+        en.record()
+        en.synchronize()
+        times.append(st.elapsed_time(en) * 1000.0)
+    del src, dst
+    return statistics.median(times)
+
+
+def input_bytes(args, out_idx) -> int:
+    """只读一遍的输入流量（不含输出、不含 <4 KB 的元数据）：用来算“输入要读两遍”时的下限。"""
+    return sum(a.numel() * a.element_size() for i, a in enumerate(args)
+               if isinstance(a, torch.Tensor) and a.is_cuda and i not in out_idx and a.numel() * a.element_size() >= 4096)
+
+
+def launch_facts(fn, params) -> list[dict]:
+    """每个 kernel 的启动参数（grid、block、寄存器、共享内存、估计驻留），来自 CUPTI 活动追踪，不需要计数器权限。"""
+    if os.getenv("HARNESS_LAUNCH_FACTS", "1") == "0":
+        return []
+    try:
+        import json as _json
+        import tempfile
+        from torch.profiler import ProfilerActivity, profile
+        torch.cuda.synchronize()
+        with profile(activities=[ProfilerActivity.CUDA]) as prof:
+            fn(*params)
+            torch.cuda.synchronize()
+        with tempfile.NamedTemporaryFile("w+", suffix=".json") as tmp:
+            prof.export_chrome_trace(tmp.name)
+            events = _json.load(open(tmp.name)).get("traceEvents", [])
+    except Exception:  # noqa: BLE001 —— 诊断失败不影响计时
+        return []
+    out = []
+    for e in events:
+        if e.get("cat") != "kernel":
+            continue
+        a = e.get("args") or {}
+        block = a.get("block") or [0, 0, 0]
+        threads = block[0] * block[1] * block[2] if len(block) == 3 else 0
+        occ = a.get("est. achieved occupancy %")
+        resident = int((occ / 100.0) * 64 // max(1, -(-threads // 32))) if occ and threads else None
+        out.append({"name": e.get("name", "?")[:80], "us": e.get("dur"), "grid": a.get("grid"), "block": block,
+                    "regs": a.get("registers per thread"), "smem": a.get("shared memory"), "resident": resident})
+    return sorted(out, key=lambda k: -(k.get("us") or 0))[:3]
+
+
+def arg_facts(args, out_idx) -> list[str]:
+    """每个参数的形状与类型，给 agent 判断“几行、每行多长、每 SM 分到多少”。"""
+    facts = []
+    for i, a in enumerate(args):
+        if isinstance(a, torch.Tensor):
+            kind = "out" if i in out_idx else "in"
+            facts.append(f"{kind}{tuple(a.shape)} {str(a.dtype).replace('torch.', '')}")
+        elif isinstance(a, (int, float)):
+            facts.append(repr(a))
+    return facts
+
+
+def bench(prepare, spec, iters: int = 100, warmup: int = 5, case_index=None) -> dict:
     """九坤 FAQ 口径：预热后同 shape 串行 iters 次，每次随机输入，取中位数，各用例求和。"""
     out = []
     cache = os.getenv("HARNESS_CACHE", "platform")
@@ -135,9 +231,14 @@ def bench(prepare, spec, iters: int = 100, warmup: int = 5) -> dict:
     uuid = os.getenv("CUDA_VISIBLE_DEVICES", "") if clock else ""
     if clock and not uuid.startswith("GPU-"):
         raise ValueError("clock verification requires a single visible GPU UUID")
-    for case in spec.CASES:
+    timing, sleep_cycles = timing_policy()
+    cases = spec.CASES if case_index is None else [spec.CASES[case_index]]
+    for case in cases:
         g = torch.Generator(device="cuda").manual_seed(7)
         args, out_idx = spec.make_args(case, g)
+        moved = traffic_bytes(args, out_idx)
+        facts = arg_facts(args, out_idx)
+        in_moved = input_bytes(args, out_idx)
         fn, params = prepare(args)
         baseline_allocated = torch.cuda.memory_allocated()
         torch.cuda.reset_peak_memory_stats()
@@ -158,12 +259,20 @@ def bench(prepare, spec, iters: int = 100, warmup: int = 5) -> dict:
                 eviction.fill_(1)
             elif cache == "warm":
                 fn(*params)
+            if timing == "kernel":
+                # 平台逐用例时间与 H20 带宽上限对照，说明清零不在计时区内（2026-11-26 softmax 校准）。
+                for i in out_idx:
+                    args[i].zero_()
             if clock:
                 torch.cuda.synchronize()
                 clocks.append(clock_sample(uuid))
+            if sleep_cycles:
+                # GPU 先忙一段时间，CPU 在此期间把 record/fn 排进队列，计时区不再包含主机发射延迟。
+                torch.cuda._sleep(sleep_cycles)
             st.record()
-            for i in out_idx:
-                args[i].zero_()
+            if timing != "kernel":
+                for i in out_idx:
+                    args[i].zero_()
             fn(*params)
             en.record()
             en.synchronize()
@@ -174,6 +283,9 @@ def bench(prepare, spec, iters: int = 100, warmup: int = 5) -> dict:
                 raise RuntimeError(f"SM clock departed from requested {clock} MHz: {min(clocks)}..{max(clocks)}")
         q = statistics.quantiles(ts, n=4)
         out.append({"name": spec.case_name(case), "median_us": statistics.median(ts), "iqr_us": q[2] - q[0], "samples_us": ts, "cache": cache,
+                    "min_bytes": moved, "in_bytes": in_moved, "args": facts,
+                    **({"launches": launch_facts(fn, params)} if case_index is not None else {}), "copy_us": copy_floor_us(moved, sleep_cycles),
+                    **({"flops": float(spec.flops(case))} if hasattr(spec, "flops") else {}),
                     "clock_samples_mhz": clocks, "torch_peak_bytes": warmup_peak,
                     "warmup_torch_workspace_peak_bytes": warmup_peak - baseline_allocated,
                     "warmup_device_retained_delta_bytes": observed_workspace})
@@ -202,7 +314,7 @@ def main(argv=None):
     ap.add_argument("--file", type=Path, required=True)
     ap.add_argument("--arch", default=os.environ.get("HARNESS_CUDA_ARCH", "sm_90a"), help="平台编译目标未确认；wgmma 需要 sm_90a")
     ap.add_argument("--lang", choices=["cuda", "cute"], help="default: .cu → cuda, .py → cute")
-    ap.add_argument("--case-index", type=int, help="profile one performance case (once mode, zero-based)")
+    ap.add_argument("--case-index", type=int, help="select one performance case (zero-based)")
     ap.add_argument("--sanitize", choices=["synccheck", "racecheck"], action="append", default=[])
     ap.add_argument("--iters", type=int, default=100)
     ap.add_argument("--seed", type=int, action="append", help="replay a correctness seed (repeatable)")
@@ -225,8 +337,8 @@ def main(argv=None):
     lang = a.lang or {".cu": "cuda", ".py": "cute"}.get(a.file.suffix)
     if not lang:
         ap.error("specify --lang cuda or cute")
-    if a.case_index is not None and (a.mode != "once" or not 0 <= a.case_index < len(spec.CASES)):
-        ap.error("--case-index requires once mode and a valid zero-based performance case")
+    if a.case_index is not None and (a.mode == "probe" or a.sanitize or not 0 <= a.case_index < len(spec.CASES)):
+        ap.error("--case-index requires a valid zero-based performance case and no sanitizer")
     try:
         prepare = load_cute(a.file, a.arch) if lang == "cute" else cuda_backend(a.file, a.arch)
     except (OSError, ImportError, subprocess.SubprocessError) as e:
@@ -240,7 +352,9 @@ def main(argv=None):
                    "capability": [props.major, props.minor], "sm_count": props.multi_processor_count,
                    "torch": str(torch.__version__), "cuda": torch.version.cuda,
                    "cache_policy": os.getenv("HARNESS_CACHE", "platform"), "verified_sm_mhz": os.getenv("HARNESS_VERIFY_SM_MHZ"),
-                   "iterations": a.iters, "warmup": 5, "timing": "output-zero-and-solution"}
+                   "iterations": a.iters, "warmup": 5,
+                   "timing": {"kernel": "solution-only", "zero": "output-zero-and-solution"}[timing_policy()[0]],
+                   "launch_sleep_cycles": timing_policy()[1]}
     if lang == "cuda":
         environment.update(arch=a.arch, nvcc=subprocess.check_output(["nvcc", "--version"], text=True).strip())
     else:
@@ -261,11 +375,11 @@ def main(argv=None):
         if a.mode in ("check", "all"):
             holdout_path = REPO / "problems" / a.problem / "holdout.py"
             judge = None
-            if holdout_path.exists():
+            if a.case_index is None and holdout_path.exists():
                 loader = importlib.util.spec_from_file_location("judge_holdout", holdout_path)
                 judge = importlib.util.module_from_spec(loader)
                 loader.loader.exec_module(judge)
-            res["check"] = check(prepare, spec, a.seed, judge)
+            res["check"] = check(prepare, spec, a.seed, judge, a.case_index)
             if not res["check"]["ok"]:
                 res["status"] = "Wrong Answer"
         if a.sanitize and res["status"] == "Accepted":
@@ -281,7 +395,7 @@ def main(argv=None):
                                reason=f"{tool} {evidence['status']}: {evidence['detail'][-600:]}")
                     break
         if a.mode in ("bench", "all") and res["status"] == "Accepted":
-            res.update(bench(prepare, spec, a.iters))
+            res.update(bench(prepare, spec, a.iters, case_index=a.case_index))
     except CandidateError as e:
         res.update(status="Compile Error", msg=str(e)[-3000:])
     except RuntimeError as e:

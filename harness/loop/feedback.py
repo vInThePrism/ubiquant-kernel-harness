@@ -33,16 +33,23 @@ def collect_feedback(cfg, source, schedule, observations, mode, profile_fn, prev
                   and o["source_sha"] == sha), {})
     platform = next((o["result"] for o in observations if o["role"] == "candidate" and o["worker"] == "platform"
                      and o["source_sha"] == sha), {})
+    targeted = next((o["result"] for o in observations if o["worker"] == "local-target"
+                     and o["source_sha"] == sha), {})
     cases = local.get("cases") or []
     env = local.get("environment") or {}
-    compiler = local.get("compiler") or {"status": "unavailable", "detail": "build artifacts not exposed"}
+    compiler = (local or targeted).get("compiler") or {"status": "unavailable", "detail": "build artifacts not exposed"}
     if local and not local.get("compiler") and str(local.get("status")).upper().replace(" ", "_") == "COMPILE_ERROR":
         compiler = {"status": "error", "tool": cfg.lang, "log": local.get("msg") or local.get("reason") or "no diagnostic returned"}
     if not local and str(platform.get("status")).upper().replace(" ", "_") == "COMPILE_ERROR":
         compiler = {"status": "error", "tool": "platform", "log": platform.get("reason") or platform.get("error") or "no diagnostic returned"}
     profile = {"status": "unavailable", "detail": "no verified local case timings"}
     if mode != "platform" and cases and str(local.get("status")).upper() == "ACCEPTED":
-        index, case = select_case(cases, previous_cases)
+        official = {case.get("name"): case.get("runtime_us", 0) for case in platform.get("cases") or []}
+        if official and not previous_cases:
+            index, case = max(enumerate(cases), key=lambda item: (
+                official.get(item[1]["name"], 0), item[1]["median_us"]))
+        else:
+            index, case = select_case(cases, previous_cases)
         profile = profile_fn(cfg, source, index, case)
         profile.update(case=case["name"], case_index=index, device=env.get("device"), uuid=env.get("uuid"), source_sha=sha)
     result = dict(source_sha=sha, task=task_contract(cfg), schedule=schedule, compiler=compiler, profile=profile,
@@ -76,6 +83,28 @@ def collect_feedback(cfg, source, schedule, observations, mode, profile_fn, prev
     return result
 
 
+def sass_memory_summary(static_sites, functions):
+    """无计数器时的访存证据：读写是否向量化、有没有溢出、寄存器与共享内存占用。"""
+    rows = []
+    for symbol, ops in static_sites.items():
+        widths = {k: v for k, v in ops.items() if "." in k and k.split(".")[0] in ("LDG", "STG", "LDL", "STL", "LDS", "STS")}
+        if not widths:
+            continue
+        resources = functions.get(symbol, {})
+        extra = ""
+        if resources:
+            extra = (f" | {resources.get('registers', '?')} 寄存器, smem {resources.get('static_smem_bytes', 0)} B"
+                     + (f", 溢出 {resources.get('spill_store_bytes', 0)}/{resources.get('spill_load_bytes', 0)} B"
+                        if resources.get("spill_store_bytes") or resources.get("spill_load_bytes") else ""))
+        flags = []
+        if widths.get("LDG.32", 0) > widths.get("LDG.128", 0) and widths.get("LDG.32", 0) >= 4:
+            flags.append("全局读多为标量")
+        if any(k.startswith(("LDL", "STL")) for k in widths):
+            flags.append("有 local memory 访问")
+        rows.append(f"  {symbol[:70]} {dict(sorted(widths.items()))}{extra}" + (f" ⚠ {'，'.join(flags)}" if flags else ""))
+    return rows
+
+
 def compact(feedback):
     schedule, build, profile = (feedback[k] for k in ("schedule", "compiler", "profile"))
     lines = [f"source {feedback['source_sha'][:12]}"]
@@ -106,6 +135,10 @@ def compact(feedback):
         sites = {k: v for k, v in ops.items() if k.startswith(("HGMMA", "QGMMA", "IGMMA", "UTMA", "HMMA"))}
         if sites:
             lines.append(f"binary static sites {symbol[:80]} {sites}")
+    memory_summary = sass_memory_summary(sass.get("static_sites", {}), build.get("functions", {}))
+    if memory_summary:
+        lines.append("SASS 访存（静态指令数；.128=向量化，.32=标量；LDL/STL=溢出）:")
+        lines.extend(memory_summary[:6])
     for spec in build.get("specializations", []):
         if spec["status"] == "error":
             lines.append(f"JIT {spec['signature'][:160]} {spec['message'][:400]}")

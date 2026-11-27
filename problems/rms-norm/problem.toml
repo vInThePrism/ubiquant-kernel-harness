@@ -1,0 +1,6 @@
+contest = "practice-2026-11-26"
+lang = "cuda"
+solution = "problems/rms-norm/solution/solution.cu"
+base = 1000.0
+t_std_ms = 0.083352
+oracle = ["vendor/refs/vllm-project__vllm/csrc/layernorm_kernels.cu", "vendor/refs/vllm-project__vllm/csrc/quantization/vectorization_utils.cuh", "vendor/refs/vllm-project__vllm/csrc/cub_helpers.h", "vendor/refs/Dao-AILab__quack/quack/rmsnorm.py", "vendor/refs/Dao-AILab__quack/quack/rmsnorm_config.py", "vendor/refs/Dao-AILab__quack/quack/reduce.py"]

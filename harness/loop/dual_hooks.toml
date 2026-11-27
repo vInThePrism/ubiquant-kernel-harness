@@ -1,0 +1,6 @@
+seed = ["{python}", "-m", "harness.loop.init_problem", "{url}", "--agent", "{agent}", "--lang", "{lang}", "--skip-fetch",
+        "--scout-agent", "{teacher}", "--run-retries", "-1", "--require-local-adapter"]
+search = ["{python}", "-m", "harness.loop", "--problem", "{slug}", "--agent", "{agents}", "--lang", "{lang}",
+          "--rounds", "{rounds}", "--max-submissions", "{allowance}", "?--target-us={target_us}",
+          "--reflect-agent", "{teacher}", "--skip-unavailable-claude", "--eval", "local+platform", "--branch-every", "0"]
+lint = ["{python}", "-m", "harness.lint", "--lang", "{lang}", "{file}"]
