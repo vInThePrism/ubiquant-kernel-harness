@@ -147,6 +147,15 @@ if not _refs.load(cfg.slug) and not __import__("os").environ.get("HARNESS_NO_REF
 st = load_state(cfg, a.eval_mode)
 st.submissions_left = a.max_submissions
 baseline(cfg, a.eval_mode, st)
+if a.eval_mode != "platform" and os.getenv("HARNESS_NCU") != "0":
+    # ⑦ 写法库硬件指纹：冠军 + 最新几个写法在目标用例上的 ncu 指纹（每个源码只测一次；无计数器权限时立即跳过）
+    try:
+        from .driver import fingerprint_library
+        _fp = fingerprint_library(cfg, st)
+        if _fp:
+            print(json.dumps({"fingerprints": _fp}, ensure_ascii=False), flush=True)
+    except Exception as _exc:  # noqa: BLE001 —— 指纹只是参考信息，失败不影响搜索
+        print(json.dumps({"fingerprints_error": str(_exc)[:200]}, ensure_ascii=False), flush=True)
 calibrated_bound = None
 if a.calibration:
     import math

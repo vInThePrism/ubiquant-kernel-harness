@@ -25,7 +25,7 @@ from autosubmit.platform import eval_lock
 from harness.schedule import lower, ScheduleError
 from .feedback import collect_feedback, compact
 from .evaluation import case_bar_us, decide, run_evaluation, submit_bar_us
-from . import leaderboard
+from . import diagmem, leaderboard
 from .search import choose_parent, measurement_scope, save_evidence
 from .workspace import session
 from .digest import case_champions, champions_text, digest as make_digest, load_rounds
@@ -33,7 +33,7 @@ from .digest import case_champions, champions_text, digest as make_digest, load_
 REPO = Path(__file__).resolve().parents[2]
 ROUNDS_LOG = REPO / "archive" / "rounds.jsonl"
 MAX_WINS, MAX_TRAPS = 16, 16
-REPORT_KEYS = {"variants", "predicted_cases", "screen_case_index", "target_case", "falsifier", "mechanism", "hypothesis", "change_class", "from_insight", "predicted_total_us",
+REPORT_KEYS = {"variants", "predicted_cases", "prescription", "predicted_metrics", "screen_case_index", "target_case", "falsifier", "mechanism", "hypothesis", "change_class", "from_insight", "predicted_total_us",
                "conclusion_if_win", "conclusion_if_loss", "milestone_decision"}
 
 
@@ -136,6 +136,9 @@ def render_prompt(cfg: ProblemCfg, st: State, plateau_n: int, digest_text: str =
         directive = incubation_text(cfg, st, ch)
     elif structure_round_due(cfg, st):
         directive = structure_text(cfg, st)
+        # 换写法轮只给瓶颈大类、多搬比例、DRAM 吞吐：结构没定时，细粒度调参指标只会把 agent 引向微调（CuTeGen）
+        from harness.profile.memdiag import brief_text
+        profile_text = brief_text(profile_text)
     elif st.no_gain_rounds >= plateau_n:
         directive = (f"## 停滞诊断\n已连续 {st.no_gain_rounds} 轮无提升。先从用例对照或 profile 提出可证伪的解释，再决定是否换算法家族"
                      "（例如换精度拆分方式、换 wgmma/TMA 路径、换 persistent 调度），说明什么结果会推翻假设。")
@@ -146,6 +149,7 @@ def render_prompt(cfg: ProblemCfg, st: State, plateau_n: int, digest_text: str =
         ranked = headroom_lines(cfg, st.best_local_cases, official)
         directive += prediction_bias_text(st.recent)
         directive += leaderboard.prompt_text(cfg.slug)
+        directive += diagmem.memory_text(cfg.dir)
         if (why := near_limit(cfg, st)):
             directive += (f"\n## 整题已接近实测极限\n{why}。参数微调基本没有空间了：只有换算法结构（单遍归约、"
                           "改变一行到 warp/CTA/cluster 的映射、合并 kernel、移植参考实现）才可能再快。\n")
@@ -570,6 +574,7 @@ def context_block(cfg: ProblemCfg, seed: Path) -> str:
     add(f"problems/{cfg.slug}/insights.md（反思轮结论）", pd / "insights.md", 4000)
     add(f"problems/{cfg.slug}/wins_traps.md", pd / "wins_traps.md", 3000)
     add(f"problems/{cfg.slug}/structures.md（换写法轮的实测记录）", pd / "structures.md", 3000, tail_lines=30)
+    add(f"problems/{cfg.slug}/fingerprints.md（各写法在目标用例上的 ncu 硬件指纹）", pd / "fingerprints.md", 2000, tail_lines=15)
     add(f"problems/{cfg.slug}/notes.md（最后 60 行）", pd / "notes.md", 4000, tail_lines=60)
     add(f"problems/{cfg.slug}/spec/problem_latex.md（题面）", pd / "spec" / "problem_latex.md", 5000)
     add(f"vendor/refs/tensara__problems/problems/{cfg.slug}/def.py（评测参考实现，语义与容差以它为准）",
@@ -993,9 +998,15 @@ def local_eval(cfg: ProblemCfg, file: Path, case_index=None, reference=None) -> 
     return res
 
 
+_NCU_DISABLED: str | None = None   # 本机 ncu 第一次报“无权限/没装”后本会话不再尝试
+
+
 def local_profile(cfg, file, index, case):
+    global _NCU_DISABLED
     if os.getenv("HARNESS_NCU") == "0":
         return {"status": "skipped", "detail": "HARNESS_NCU=0"}
+    if _NCU_DISABLED and not cfg.gpu_worker:
+        return {"status": "unavailable", "detail": _NCU_DISABLED}
     if cfg.gpu_worker:
         return cfg.gpu_worker.evaluate(cfg, file, action="profile", case_index=index)
     cmd = [sys.executable, "-m", "harness.profile", "--json", "--nvtx-range", "harness_solution", "--",
@@ -1003,20 +1014,123 @@ def local_profile(cfg, file, index, case):
            "--file", str(file), "--lang", cfg.lang, "--case-index", str(index)]
     try:
         with eval_lock(Path.home() / ".kernel-harness-gpu.lock"):
-            p = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True, timeout=600)
+            p = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True,
+                               timeout=int(os.getenv("HARNESS_NCU_TIMEOUT_S", "1500")))
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {"status": "unavailable", "detail": str(exc)}
     data = _json_tail(p.stdout)
     if p.returncode or not data or data.get("status") != "collected":
-        return {"status": "unavailable", "detail": (p.stderr or p.stdout or "no NCU output")[-500:]}
+        detail = (p.stderr or p.stdout or "no NCU output")[-500:]
+        if any(m in detail for m in ("ERR_NVGPUCTRPERM", "ncu 无 GPU", "No such file or directory: 'ncu'")):
+            _NCU_DISABLED = detail
+        return {"status": "unavailable", "detail": detail}
     return data
 
 
+def prescription_of(report: dict, candidate: Path) -> str | None:
+    """本轮实际生效的处方 id。多个处方写成 kVariant 变体时，按扫描后定下的 kVariant 取对应那个。"""
+    import re
+    ids = re.findall(r"P-[a-z0-9]+", report.get("prescription") or "")
+    by_variant = dict(re.findall(r"(\d+)\s*=\s*(P-[a-z0-9]+)", report.get("variants") or ""))
+    if by_variant:
+        try:
+            m = re.search(r"\bkVariant\s*=\s*(\d+)", candidate.read_text(errors="replace"))
+        except OSError:
+            m = None
+        if m and m[1] in by_variant:
+            return by_variant[m[1]]
+    return ids[0] if ids else None
+
+
+def fingerprint_library(cfg, st, limit: int | None = None) -> list[str]:
+    """⑦ 给冠军和写法库里最新的几个版本在目标用例上各测一份 ncu 指纹，写进 fingerprints.md。
+    每个源码只测一次（scratch/fingerprinted.json 记 sha）。ncu 不可用时直接返回。"""
+    if os.getenv("HARNESS_NCU") == "0" or not st.best_local_cases:
+        return []
+    rows = [r for r in headroom_rows(cfg, st.best_local_cases, champion_official_cases(st)) if r["headroom"] is not None]
+    index = max(rows, key=lambda r: r["headroom"])["index"] if rows else max(
+        range(len(st.best_local_cases)), key=lambda i: st.best_local_cases[i].get("median_us", 0))
+    case = st.best_local_cases[index]
+    done_path = cfg.dir / "scratch" / "fingerprinted.json"
+    try:
+        done = set(json.loads(done_path.read_text()))
+    except (OSError, ValueError):
+        done = set()
+    limit = int(os.getenv("HARNESS_FP_LIBRARY", "4")) if limit is None else limit
+    files = [("冠军", REPO / cfg.solution)]
+    library = sorted((cfg.dir / "variants").glob("*"), key=lambda f: f.stat().st_mtime, reverse=True) \
+        if (cfg.dir / "variants").is_dir() else []
+    files += [(f"写法库 {f.name}", f) for f in library[:limit]]
+    from harness.profile.memdiag import fingerprint
+    written = []
+    for label, path in files:
+        if not path.is_file():
+            continue
+        sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        if sha in done:
+            continue
+        data = cached_profile(cfg, path, index, case)
+        if data.get("status") != "collected":
+            if any(m in str(data.get("detail")) for m in ("ERR_NVGPUCTRPERM", "ncu 无 GPU", "'ncu'")):
+                break   # 没有计数器权限：整个跳过
+            continue
+        fp = fingerprint(data, case)
+        diagmem.append_fingerprint(cfg.dir, fp, label)
+        done.add(sha)
+        written.append(label)
+    if written:
+        done_path.parent.mkdir(exist_ok=True)
+        done_path.write_text(json.dumps(sorted(done)))
+    return written
+
+
+_PROFILE_CACHE: dict = {}
+
+
+def cached_profile(cfg, file, index, case):
+    """同一源码、同一用例的 profile 只采一次（冠军每轮都要当对照，ncu 三次采样要几十秒到几分钟）。"""
+    key = (cfg.slug, hashlib.sha256(Path(file).read_bytes()).hexdigest(), index)
+    if key in _PROFILE_CACHE:
+        return json.loads(json.dumps(_PROFILE_CACHE[key]))
+    data = local_profile(cfg, file, index, case)
+    if data.get("status") == "collected":
+        if len(_PROFILE_CACHE) > 32:
+            _PROFILE_CACHE.clear()
+        _PROFILE_CACHE[key] = json.loads(json.dumps(data))
+    return data
+
+
+def reflect_round(cfg, rec, report, prediction, sink, deltas, candidate) -> str:
+    """⑥ 自动复盘：agent 预测的指标（predicted_metrics）有没有按方向变 × 该用例有没有变快。
+    结果写进 diag_memory.json / diagnosis_log.md；“指标变了但没变快”的处方在这个用例上不再推荐。"""
+    from harness.profile.memdiag import reflect, render_reflection
+    child, parent = sink.get("fingerprint"), sink.get("parent_fingerprint")
+    if child:
+        diagmem.append_fingerprint(cfg.dir, child, f"r{rec['ts'][-6:]} {(rec.get('hypothesis') or '')[:40]}")
+    if not prediction or not child or not parent:
+        return ""
+    row = next((d for d in deltas or [] if d.get("name") == child.get("case")), None)
+    if row is not None:
+        faster = row.get("verdict") == "快"
+    else:
+        faster = child.get("time_us", 0) < 0.99 * (parent.get("time_us") or 0)
+    pid = prescription_of(report, candidate)
+    result = reflect(prediction, parent, child, faster, pid)
+    if not result:
+        return ""
+    rec["reflection"] = {k: result[k] for k in ("verdict", "prescription", "case")}
+    diagmem.record(cfg.dir, result, str(candidate.relative_to(REPO)) if candidate.is_relative_to(REPO) else None)
+    return render_reflection(result)
+
+
 def archive_feedback(cfg, file, ts, scope, schedule, observations, mode, previous_cases=(), parent_source=None,
-                     parent_evidence=None, profile_candidate=True):
-    profile_fn = local_profile if profile_candidate else lambda *args: {
+                     parent_evidence=None, profile_candidate=True, prefer_index=None, sink=None):
+    profile_fn = cached_profile if profile_candidate else lambda *args: {
         "status": "skipped", "detail": "candidate did not pass dual-track evaluation"}
-    feedback = collect_feedback(cfg, file, schedule, observations, mode, profile_fn, previous_cases, parent_source)
+    feedback = collect_feedback(cfg, file, schedule, observations, mode, profile_fn, previous_cases, parent_source,
+                                prefer_index=prefer_index)
+    if sink is not None:
+        sink.update({k: feedback.get(k) for k in ("fingerprint", "parent_fingerprint", "diagnosis")})
     if profile_candidate and cfg.profile_memory and "case_index" in feedback["profile"]:
         cmd = [sys.executable, "-m", "harness.local.memory", "--problem", cfg.slug, "--file", str(file),
                "--case-index", str(feedback["profile"]["case_index"])]
@@ -1760,10 +1874,17 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
                 rec["screen_case_index"] = res["screen_case_index"]
                 rec["target_total_us"] = res.pop("total_us", None)
             parent = next((r for r in reversed(st.recent) if r.get("candidate_sha") == parent_sha), {})
+            from harness.profile.memdiag import parse_predicted_metrics
+            prediction = parse_predicted_metrics(report.get("predicted_metrics"))
+            prefer = prediction.get("case_index", gate_options.get("screen_case_index",
+                                                                   st.challenger.get("case_index") if st.challenger else None))
+            sink: dict = {}
+            # ncu 一直 profile 通过正确性的候选（不只是要提交的）：没变快的候选最需要“为什么”
+            profile_ok = (eval_mode != "local+platform" or decide(res, None, 0) != "invalid"
+                          or str(res.get("status")).upper() == "ACCEPTED")
             rec["evidence"], rec["feedback"] = archive_feedback(
                 cfg, candidate, ts, st.scope, schedule, observations, eval_mode, parent.get("local_cases", []),
-                seed, parent.get("evidence"),
-                eval_mode != "local+platform" or (res.get("backend") == "platform" and decide(res, None, 0) != "invalid"))
+                seed, parent.get("evidence"), profile_ok, prefer_index=prefer, sink=sink)
             if sweep_text:
                 rec["feedback"] = sweep_text + "\n" + (rec.get("feedback") or "")
             deltas = case_deltas(observations, rec["candidate_sha"], report.get("predicted_cases"))
@@ -1772,6 +1893,9 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
                 rec["actual_gain_us"] = -sum(r["delta"] for r in deltas) if len(deltas) > 1 else -deltas[0]["delta"]
                 rec["feedback"] = deltas_text(deltas) + "\n" + (rec.get("feedback") or "")
                 rec["no_effect"] = all(r["verdict"] == "不变" for r in deltas)
+            reflection_text = soft(rec, "reflection", reflect_round, cfg, rec, report, prediction, sink, deltas, candidate)
+            if reflection_text:
+                rec["feedback"] = reflection_text + "\n" + (rec.get("feedback") or "")
             if valid_prediction(report.get("predicted_total_us")) and st.best_total_us:
                 rec["predicted_gain_us"] = st.best_total_us - float(report["predicted_total_us"])
             rec["local_cases"] = compact_cases(res.get("local_cases", res.get("cases") if res.get("backend") == "local" else []))

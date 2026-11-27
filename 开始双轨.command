@@ -3,7 +3,7 @@ set -e
 cd "$(dirname "$0")"
 export HARNESS_GPU_SSH="${HARNESS_GPU_SSH:-iquest-h20}"
 export AUTOSUBMIT_HOOKS="$PWD/harness/loop/dual_hooks.toml"
-export HARNESS_NCU="${HARNESS_NCU:-0}"            # 这台 H20 没有计数器权限：不尝试 ncu
+export HARNESS_NCU="${HARNESS_NCU:-auto}"         # 有计数器权限（如租的 H100）就用 ncu；无权限时第一次失败后自动关闭
 export HARNESS_TIMING="${HARNESS_TIMING:-kernel}" # A 轨只计 solution（清零不计时），与平台逐用例时间对齐
 
 if [[ ! "$HARNESS_GPU_SSH" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.@-]*$ ]]; then

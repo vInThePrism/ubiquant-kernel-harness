@@ -267,3 +267,23 @@ Agent 可以在轮次报告填 `screen_case_index`，针对只影响一个分派
   （只改目标用例时，其他用例的抖动不再盖掉真实提升）。恢复门槛：`HARNESS_SUBMIT_MIN_PCT=0.3 HARNESS_SUBMIT_MIN_US=0.5 HARNESS_SUBMIT_USE_SPREAD=1`。
 - 排行榜：把比赛榜单页面整页复制，存成 `archive/leaderboard/<任意名>.txt`，驱动自动解析（或手动 `python -m harness.loop.leaderboard 文件`）。
   平台分数 × 总耗时 是常数，所以能换算出“榜首大约多少 μs”，写进每轮 prompt；榜首比我们快 1% 以上时，不再提示“已接近实测极限”。
+
+## 2026-11-27：ncu 诊断闭环（指标少而准 → 确定性诊断 → 可核对的处方 → 自动复盘）
+参考公开 kernel agent 的做法（KernelAgent 的瓶颈报告与复盘、CudaForge 的精简指标、CuTeGen 的延迟给 profiling、TIRx 的“确定性工作别花 token、存具体 kernel 不存总结”），
+ncu 反馈从“把指标丢给 agent”改成驱动先判断、agent 只做选择：
+
+1. **精简指标**（`harness/profile/memdiag.py`）：每个用例聚合成一个硬件指纹（多搬比例、DRAM 吞吐、占用率、波数按 78 SM、
+   SM 负载均衡、long scoreboard、L2 命中、溢出）。诊断块只列这一类瓶颈的 3–4 个关键指标，其余留在 `archive/evidence`。
+2. **确定性诊断**：访存受限按“多搬了吗 → 跑满带宽了吗 → 并行度/资源/延迟哪个不够 → 已到上限”分类，小用例单列（启动/尾部延迟）。
+   另一路是 **ncu 自带规则**（2023.2 起带“预计加速”），取前 3 条，并标出两路是否一致（`harness/profile/rules.py`）。
+3. **源码热点**：SourceCounters 给出 warp 卡得最多的 3 行源码（`-lineinfo` 已开）。
+4. **可核对的处方**：每条处方有固定 id（P-ilp、P-onepass、P-regs…）、依据的指标和预期变化。agent 在报告里写
+   `prescription:` 和 `predicted_metrics:`；拿不准时把 2 个处方写成 `kVariant` 变体，扫描后按胜出的变体记账。
+5. **自动复盘**（`reflect_round`）：候选与冠军在同一用例上的 ncu 指纹对比 × 该用例是否变快 →
+   有效 / 瓶颈不在这里（此用例禁用该处方）/ 修法没生效 / 侥幸。写进 `problems/<题>/diagnosis_log.md` 和 `scratch/diag_memory.json`，下一轮 prompt 附最近几条。
+6. **硬件指纹库**：每个 profile 过的候选、冠军和写法库最新几个版本在目标用例上的指纹写进 `problems/<题>/fingerprints.md`（附在 prompt 里）。
+7. **测量条件**：ncu 默认不清缓存、不锁频（`HARNESS_NCU_CACHE` / `HARNESS_NCU_CLOCK` 可改）；另跑一次清 L2 的耗时，给出“让数据留在 L2”的上限。
+   换写法轮只给瓶颈大类和关键指标（不给处方和热点，避免结构未定时去微调）。
+
+开关：`HARNESS_NCU=0` 全关；`HARNESS_NCU_RULES=0` 不采规则/热点；`HARNESS_NCU_COLD=0` 不测冷 L2；`HARNESS_TARGET_SMS`（默认 78）；
+`HARNESS_FP_LIBRARY`（启动时给写法库测几个指纹，默认 4）。启动脚本默认 `HARNESS_NCU=auto`：GPU 机上 ncu 没权限时第一次失败后自动关闭。

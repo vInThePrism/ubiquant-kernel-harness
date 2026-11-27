@@ -51,7 +51,9 @@ class RemoteGpu:
                         "-o", "ServerAliveCountMax=4"]
         self.command = ["ssh", "-S", self.socket, "-o", "ControlMaster=no", *self.options, host,
                         shlex.join([python, "-c", Path(__file__).with_name("remote_worker.py").read_text()])]
-        self.env = {key: os.environ[key] for key in ("HARNESS_TIMING", "HARNESS_LAUNCH_SLEEP_CYCLES")
+        self.env = {key: os.environ[key] for key in ("HARNESS_TIMING", "HARNESS_LAUNCH_SLEEP_CYCLES",
+                                                     "HARNESS_NCU_CACHE", "HARNESS_NCU_CLOCK", "HARNESS_NCU_RULES",
+                                                     "HARNESS_NCU_COLD")
                     if key in os.environ}
         self.runtime = self.request({"action": "probe"}, 45)["runtime"]
         self.ncu_unavailable = None
@@ -166,6 +168,8 @@ class RemoteGpu:
         source = file.read_bytes()
         sha = hashlib.sha256(source).hexdigest()
         timeout = 600 + 180 * len(cfg.sanitizers)
+        if action == "profile":
+            timeout = int(os.getenv("HARNESS_NCU_TIMEOUT_S", "1500"))   # 主指标 + 规则 section + 冷 L2 三次 ncu
         request = dict(action=action, source=encode(source), source_sha=sha, bundle_id=self.bundle_id,
                        problem=cfg.slug, lang=cfg.lang, case_index=case_index, sanitizers=cfg.sanitizers,
                        timeout=timeout, env=self.env)

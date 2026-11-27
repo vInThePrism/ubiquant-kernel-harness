@@ -15,6 +15,13 @@
 ## 当前总冠军的编译与硬件反馈
 {profile}
 
+有「ncu 诊断」块时：它是驱动按确定性流程（多搬了吗 → 跑满带宽了吗 → 并行度/资源/延迟哪个不够 → 已到上限）给出的结论，
+关键指标只列 3–4 个，其余在 archive/evidence 里。**本轮从「候选处方」里选一个实现**（或说明为什么都不适用并给出你的处方），
+在报告里写 `prescription:`（处方 id）和 `predicted_metrics:`（你预期哪几个指标怎么变）。驱动下一轮会用 ncu 前后对比自动判断：
+指标按预测变了且变快 = 诊断对；指标变了却没变快 = 瓶颈不在这里（该处方在此用例上会被禁用）；指标没变 = 修法没生效。
+拿不准哪个处方更好时，把 2 个处方写成 `kVariant` 变体（`variants:` 写成 `1=P-ilp; 2=P-async`），驱动一次扫完，按胜出的变体复盘。
+「诊断复盘记录」列出已证伪的处方，不要重复。
+
 ## 逐形状冠军（脚本生成）
 {champions}
 
@@ -49,6 +56,8 @@ from_insight: <选用的假设编号，如 H1；未选则写 none 并说明原�
 predicted_total_us: <你预测的总时间（μs），只写数字>
 variants: <仅换写法轮：每个 kVariant 编号是什么写法，如 0=warp 一行单遍; 1=CTA 一行两遍; 2=cluster 拆行>
 predicted_cases: <逐用例预测的变化，如 #3:-5.0 #4:-2.0（μs，负=变快）；没把握的用例不写>
+prescription: <选用的 ncu 处方 id，如 P-ilp；没有 ncu 诊断或都不适用时写 none 并说明>
+predicted_metrics: <目标用例 + 预期的指标变化，如 #3 occupancy 30→50, dram_pct 71→85（可用 occupancy、dram_pct、overfetch、regs、waves、long_sb、l2_hit、sector、bytes_mb、local_ld）>
 conclusion_if_win: <一句话>
 conclusion_if_loss: <一句话>
 milestone_decision: <仅里程碑模式：本轮实现的决策 id，如 D0.1；否则省略>

@@ -27,7 +27,8 @@ def select_case(cases, reference_cases):
     return max(enumerate(cases), key=priority)
 
 
-def collect_feedback(cfg, source, schedule, observations, mode, profile_fn, previous_cases=(), parent_source=None):
+def collect_feedback(cfg, source, schedule, observations, mode, profile_fn, previous_cases=(), parent_source=None,
+                     prefer_index=None):
     sha = hashlib.sha256(source.read_bytes()).hexdigest()
     local = next((o["result"] for o in observations if o["role"] == "candidate" and o["worker"] == "local"
                   and o["source_sha"] == sha), {})
@@ -50,6 +51,9 @@ def collect_feedback(cfg, source, schedule, observations, mode, profile_fn, prev
                 official.get(item[1]["name"], 0), item[1]["median_us"]))
         else:
             index, case = select_case(cases, previous_cases)
+        if isinstance(prefer_index, int) and 0 <= prefer_index < len(cases):
+            # agent 预测了某个用例的指标变化 / 本轮只针对一个用例：就 profile 那个用例，复盘才对得上
+            index, case = prefer_index, cases[prefer_index]
         profile = profile_fn(cfg, source, index, case)
         profile.update(case=case["name"], case_index=index, device=env.get("device"), uuid=env.get("uuid"), source_sha=sha)
     result = dict(source_sha=sha, task=task_contract(cfg), schedule=schedule, compiler=compiler, profile=profile,
@@ -62,11 +66,18 @@ def collect_feedback(cfg, source, schedule, observations, mode, profile_fn, prev
             parent_schedule = None
         if delta := schedule_delta(parent_schedule, schedule):
             result["schedule_delta"] = delta
+    if profile.get("status") == "collected":
+        from harness.loop.diagmem import dead_for
+        from harness.profile.memdiag import diagnose, fingerprint
+        result["fingerprint"] = fingerprint(profile, case)
+        result["diagnosis"] = diagnose(result["fingerprint"], dead_for(cfg.dir, case.get("name")))
     if parent_source and profile.get("status") == "collected":
         parent = profile_fn(cfg, parent_source, index, case)
         parent.update(source_sha=hashlib.sha256(parent_source.read_bytes()).hexdigest(), case=case["name"])
         result["parent_profile"] = parent
         result["launch_deltas"] = compare(parent, profile)
+        if parent.get("status") == "collected":
+            result["parent_fingerprint"] = fingerprint(parent, case)
     sites = compiler.get("sass", {}).get("static_sites", {})
     for launch in profile.get("launches", []):
         symbol = launch["kernel"]
@@ -152,6 +163,15 @@ def compact(feedback):
         lines.append(f"H20 model ({roof['compute_dtype']}, provisional peaks) {r['case']} "
                      f"{r['runtime_us']:.1f} us, model SOL {r['pct_sol']:.1f}%")
     lines.append(f"NCU {profile.get('case', '')}: {profile['status']} {profile.get('detail', '')[:400]}")
+    if feedback.get("diagnosis"):
+        # 精简诊断块（memdiag）：一行结论 + 3–4 个关键指标 + ncu 规则 + 源码热点 + 处方，代替逐 launch 的原始假设
+        from harness.profile.memdiag import render
+        for launch in sorted(profile.get("launches", []), key=lambda row: -row["metrics"]["gpu__time_duration.sum"])[:3]:
+            lines.append(f"launch {launch['launch_id']} {launch['kernel'][:100]} "
+                         f"{launch['metrics']['gpu__time_duration.sum']:.1f} us")
+        lines.append(render(feedback["diagnosis"], feedback.get("fingerprint"), profile.get("ncu_rules"),
+                            profile.get("hotspots")))
+        return _tail(feedback, lines)
     for launch in sorted(profile.get("launches", []), key=lambda row: -row["metrics"]["gpu__time_duration.sum"])[:3]:
         lines.append(f"launch {launch['launch_id']} {launch['kernel'][:100]} {launch['class']}, "
                      f"{launch['metrics']['gpu__time_duration.sum']:.1f} us")
@@ -161,11 +181,24 @@ def compact(feedback):
             lines.append(f"executed opcodes on this launch: {executed}")
         for finding in launch["hypotheses"][:2]:
             lines.append(f"{finding['observed']} → {finding['hypothesis']}. Alternative: {finding['alternative']}. Test: {finding['experiment']}")
+    return _tail(feedback, lines)
+
+
+def _tail(feedback, lines):
     if feedback.get("schedule_delta"):
         lines.append("schedule child vs parent: " + ", ".join(
             f"{k} {v[0]}→{v[1]}" for k, v in feedback["schedule_delta"].items()))
     for symbol, delta in list(feedback.get("build_deltas", {}).items())[:3]:
         lines.append(f"ptxas child minus parent {symbol[:60]} {delta}")
+    a, b = feedback.get("parent_fingerprint"), feedback.get("fingerprint")
+    if a and b:
+        from harness.profile.memdiag import LABEL
+        keys = ["time_us", "overfetch", "dram_pct", "occ", "regs", "waves", "long_sb", "l2_hit", "local_ld"]
+        diffs = [f"{LABEL[k][0]} {a[k]:.3g}→{b[k]:.3g}" for k in keys
+                 if a.get(k) is not None and b.get(k) is not None and abs(b[k] - a[k]) > 1e-6]
+        if diffs:
+            lines.append("候选 vs 冠军（同一用例的 ncu 指纹）：" + "，".join(diffs))
+        return "\n".join(lines)
     for pair in feedback.get("launch_deltas", [])[:3]:
         relevant = {k: round(v, 3) for k, v in pair["delta"].items()
                     if any(term in k for term in DELTA_TERMS)}

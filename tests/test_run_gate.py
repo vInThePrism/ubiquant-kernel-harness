@@ -15,7 +15,7 @@ def setup(tmp_path, monkeypatch, runs, repair_source=None):
     (tmp_path / cfg.solution).write_text(SEED.read_text())
     monkeypatch.setattr(driver, "render_prompt", lambda *a: "")
     monkeypatch.setattr(driver, "lint_file", lambda *a: {"ok": True})
-    monkeypatch.setattr(driver, "archive_feedback", lambda *a: ("archive/evidence/x.json", "fb"))
+    monkeypatch.setattr(driver, "archive_feedback", lambda *a, **k: ("archive/evidence/x.json", "fb"))
     calls = {"run": 0, "submit": 0, "repair": 0}
 
     def platform_eval(cfg, file, mode="submit"):

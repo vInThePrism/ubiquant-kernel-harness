@@ -8,9 +8,12 @@ from __future__ import annotations
 import csv
 import io
 import math
+import os
 import re
 import subprocess
+import tempfile
 from collections import defaultdict
+from pathlib import Path
 
 METRICS = [
     "sass__inst_executed_per_opcode",
@@ -33,7 +36,10 @@ METRICS = [
     "sm__warps_active.avg.pct_of_peak_sustained_active",
     "launch__registers_per_thread", "launch__shared_mem_per_block_allocated",
     "launch__occupancy_limit_registers", "launch__occupancy_limit_shared_mem", "launch__occupancy_limit_blocks",
-    "smsp__sass_inst_executed_op_local_ld.sum",
+    "smsp__sass_inst_executed_op_local_ld.sum", "launch__occupancy_limit_warps",
+    # 访存受限诊断（memdiag）：写的 sector 利用率、SM 间负载是否均衡、设备 SM 数
+    "smsp__sass_average_data_bytes_per_sector_mem_global_op_st.pct",
+    "sm__cycles_active.max", "sm__cycles_active.avg", "device__attribute_multiprocessor_count",
     # stall 原因（每活跃 warp 的占比）
     "smsp__warp_issue_stalled_long_scoreboard_per_warp_active.pct",
     "smsp__warp_issue_stalled_short_scoreboard_per_warp_active.pct",
@@ -59,12 +65,28 @@ STALL_MEANING = {
 }
 
 
+def measurement_flags() -> list[str]:
+    """缓存与频率状态。ncu 默认每次重放前清空缓存、把频率锁在基础频率，和平台连续计时不一样。
+    默认都不动（none），让 L2 命中率、耗时更接近真实运行；HARNESS_NCU_CACHE=all / HARNESS_NCU_CLOCK=base 可改回。"""
+    cache = os.getenv("HARNESS_NCU_CACHE", "none")
+    clock = os.getenv("HARNESS_NCU_CLOCK", "none")
+    return [f"--cache-control={cache}", f"--clock-control={clock}"]
+
+
 def ncu_command(target_cmd: list[str], kernel_regex: str | None = None, launch_skip: int = 0,
                 launch_count: int | None = None, nvtx_range: str | None = None,
-                metrics=None) -> list[str]:
-    cmd = ["ncu", "--csv", "--page=raw", "--target-processes=all", "--kernel-name-base=mangled", "--replay-mode=kernel",
-           "--print-units=base", f"--metrics={','.join(metrics or METRICS)}", f"--launch-skip={launch_skip}"]
-    if "sass__inst_executed_per_opcode" in (metrics or METRICS):
+                metrics=None, sections=None, output=None, measure=None) -> list[str]:
+    cmd = ["ncu", "--target-processes=all", "--kernel-name-base=mangled", "--replay-mode=kernel",
+           f"--launch-skip={launch_skip}", *(measure if measure is not None else measurement_flags())]
+    if output is None:
+        cmd += ["--csv", "--page=raw", "--print-units=base"]
+    else:
+        cmd += ["-f", "-o", str(output)]
+    if metrics is not None or sections is None:
+        cmd.append(f"--metrics={','.join(metrics or METRICS)}")
+    for section in sections or ():
+        cmd.append(f"--section={section}")
+    if "sass__inst_executed_per_opcode" in (metrics or (METRICS if sections is None else ())):
         cmd.extend(["--print-metric-instances", "details"])
     if launch_count is not None:
         cmd.append(f"--launch-count={launch_count}")
@@ -73,6 +95,11 @@ def ncu_command(target_cmd: list[str], kernel_regex: str | None = None, launch_s
     if kernel_regex:
         cmd.append(f"--kernel-name=regex:{kernel_regex}")
     return cmd + target_cmd
+
+
+# ncu 自带规则依赖这些 section；SourceCounters 同时给出按源码行的 stall 采样（需要 -lineinfo）
+RULE_SECTIONS = ("SpeedOfLight", "LaunchStats", "Occupancy", "MemoryWorkloadAnalysis",
+                 "MemoryWorkloadAnalysis_Tables", "WarpStateStats", "SchedulerStats", "SourceCounters")
 
 
 def _num(v: str) -> float | None:
@@ -215,6 +242,44 @@ def collect(target_cmd: list[str], **kw):
     if not launches or any(row["metrics"].get("gpu__time_duration.sum", 0) <= 0 for row in launches):
         raise RuntimeError("ncu 没有采到有效 launch：" + (p.stderr or p.stdout)[-1000:])
     return launches, [metric for metric in METRICS if metric not in metrics]
+
+
+def collect_rules(target_cmd: list[str], **kw) -> dict:
+    """第二次 ncu：采 ncu 自带规则所需的 section，再从报告里导出规则（含预计加速）和源码热点。
+    尽力而为：任何一步失败都只返回空结果，不影响主指标。HARNESS_NCU_RULES=0 关闭。"""
+    if os.getenv("HARNESS_NCU_RULES") == "0":
+        return {}
+    from .rules import parse_rules, parse_source_hotspots
+    out: dict = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        rep = Path(tmp) / "rules"
+        p = subprocess.run(ncu_command(target_cmd, sections=RULE_SECTIONS, output=rep, **kw),
+                           capture_output=True, text=True, timeout=900)
+        report = rep.with_suffix(".ncu-rep")
+        if p.returncode or not report.exists():
+            return {"rules_error": (p.stderr or p.stdout)[-300:]}
+        details = subprocess.run(["ncu", "-i", str(report), "--page", "details"], capture_output=True, text=True)
+        out["rules"] = parse_rules(details.stdout) if details.returncode == 0 else []
+        for view in ("cuda", "sass"):
+            source = subprocess.run(["ncu", "-i", str(report), "--page", "source", "--csv", f"--print-source={view}"],
+                                    capture_output=True, text=True)
+            if source.returncode == 0 and (hot := parse_source_hotspots(source.stdout)):
+                out["hotspots"], out["hotspot_view"] = hot, view
+                break
+    return out
+
+
+def collect_cold_times(target_cmd: list[str], **kw) -> list[float]:
+    """冷缓存（每次重放前清 L2）下各 launch 的耗时，和主采样（不清缓存）对比 → 让数据留在 L2 能省多少。
+    HARNESS_NCU_COLD=0 关闭。"""
+    if os.getenv("HARNESS_NCU_COLD") == "0":
+        return []
+    p = subprocess.run(ncu_command(target_cmd, metrics=["gpu__time_duration.sum"],
+                                   measure=["--cache-control=all", "--clock-control=none"], **kw),
+                       capture_output=True, text=True, timeout=600)
+    if p.returncode:
+        return []
+    return [row["metrics"].get("gpu__time_duration.sum", 0.0) for row in parse_csv(p.stdout)]
 
 
 def profile(target_cmd: list[str], **kw) -> tuple[str, list[dict]]:

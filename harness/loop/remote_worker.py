@@ -186,7 +186,8 @@ def run_local(bundle, request, source, action, mode):
     return payload
 
 
-ALLOWED_ENV = ("HARNESS_TIMING", "HARNESS_LAUNCH_SLEEP_CYCLES", "HARNESS_CACHE", "HARNESS_CUDA_ARCH")
+ALLOWED_ENV = ("HARNESS_TIMING", "HARNESS_LAUNCH_SLEEP_CYCLES", "HARNESS_CACHE", "HARNESS_CUDA_ARCH",
+               "HARNESS_NCU_CACHE", "HARNESS_NCU_CLOCK", "HARNESS_NCU_RULES", "HARNESS_NCU_COLD")
 
 
 if __name__ == "__main__":
