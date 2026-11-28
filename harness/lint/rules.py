@@ -76,6 +76,10 @@ def lint_cuda(src: str) -> list[Violation]:
             out.append(Violation("include:unverified", ln, hdr, "warning"))
     if not re.search(r'extern\s+"C"\s+void\s+solution\s*\(', src):
         out.append(Violation("entry:missing", 1, 'extern "C" void solution(...)'))
+    # ForgeKernel 竞赛 harness 的静态检查拒绝计时/探测/进程调用：评测入口里出现它们多半是在测评测器本身
+    for m in re.finditer(r"\b(?:cupti\w*|nvml\w*|cudaEventElapsedTime|system|popen)\s*\(", clean):
+        out.append(Violation("anti-gaming:measurement-or-process-call", _line_of(clean, m.start()), m.group(0),
+                             "warning"))
     if re.search(r"\bcudaStreamCreate", clean):
         out.append(Violation("style:custom-stream", _line_of(clean, clean.index("cudaStreamCreate")),
                              "custom CUDA stream (FAQ: not recommended)", "warning"))

@@ -1,0 +1,100 @@
+{
+  "conditions": {
+    "gpu_model": "NVIDIA H20",
+    "measured_cases": [
+      "N=1048576",
+      "N=4194304",
+      "N=16777216",
+      "N=67108864",
+      "Sparse_targets"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "H20 逐元素 KL Loss。128 线程每块覆盖 2048 个 FP32 元素，每线程分两批处理四个 float4。同一条加载指令中相邻线程读取连续向量。",
+  "id": "lesson-a0e85bdbecd9c9164568",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "N=1048576",
+      "N=4194304",
+      "N=16777216",
+      "N=67108864",
+      "Sparse_targets"
+    ],
+    "case_count": 5,
+    "contest": "2026-11-23",
+    "correctness": "预测值与目标值分别截断到 1e−10。结果的乘数也是截断后的目标，按原始目标是否大于零用 PTX 选择结果或正零。快速对数须结合目标题目的精度要求。",
+    "fallback": "检查三个指针的 16 字节对齐和完整分块。尾部及未对齐输入由 64 位 grid-stride 标量核写出。",
+    "file_bytes": 2456,
+    "file_sha256": "95bf7d3f3aca6d2ba09daa19340630f6f1b4a0014f3d5772436c6a16d426c97f",
+    "gpu": "H20",
+    "implementation": "每批先读取两个预测向量与两个目标向量，计算并写回两组结果。主路径在每个张量的 4 GiB 块内用 32 位字节偏移，跨块时推进基址。",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "observation": "前次最佳 364.94 μs，本次最佳 315.28 μs，差 49.66 μs。两轮时段不同，多个用例的固定开销变化，无法把全部收益归因于某一代码改动。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwsucjz17v3t5k4ssftdhf20"
+      },
+      {
+        "observation": "Triton 固定 1024 元素、4 warp 为 330.38 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt98t08bd7rmcitqtkz9b02"
+      },
+      {
+        "observation": "同轮 Triton 自动选择分块和 warp 数为 317.84 μs，比固定配置低 12.54 μs，67M 从 234.24 降到 224.72 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt9ao43beru5k4sccsk9rei"
+      },
+      {
+        "observation": "Triton 同时改变 L2 加载、对数表达式及配置范围后为 322.66 μs。该对照仅支持整组改动的结论。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt9d71xbg2mks4kwc7686pe"
+      },
+      {
+        "observation": "Triton 反向分块遍历为 318.11 μs，与正向的差距只有 0.27 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt9fe41benwmcitrthlf1w0"
+      },
+      {
+        "observation": "CUDA 合并分批加载为 315.28 μs，67M 为 222.66 μs。各项按官网显示值保留，总时间使用官网汇总。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt9ht6kbgvaoavhvp3lhsl3"
+      },
+      {
+        "observation": "在同一 CUDA 方案上把网格上限设为 1248 个块并跨步遍历后为 336.16 μs，67M 用例为 239.95 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt9jdv3bhdghm5x5jn64iqo"
+      },
+      {
+        "observation": "扩为八组 float4 同时预读并引入 restrict 后为 329.41 μs，1M 和稀疏用例分别为 8.53 和 8.48 μs。寄存器占用未实测。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt9ky8lbh6eteigsys16ucy"
+      }
+    ],
+    "official_runtime": 315.28,
+    "points": 973.1114,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-23-kl-loss/cmwt9ht6kbgvaoavhvp3lhsl3/receipt.json",
+    "receipt_sha256": "4c0b0151daa836b2a2232be5bdb05fdb744709141fe6b6228747eda60086a53e",
+    "runtime_unit": "μs",
+    "selection": "本题暂停调优时已正式通过且得分最高的版本",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-23-kl-loss/cmwt9ht6kbgvaoavhvp3lhsl3/source.cu",
+    "structure": "H20 逐元素 KL Loss。128 线程每块覆盖 2048 个 FP32 元素，每线程分两批处理四个 float4。同一条加载指令中相邻线程读取连续向量。",
+    "submission_id": "cmwt9ht6kbgvaoavhvp3lhsl3",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwt9ht6kbgvaoavhvp3lhsl3",
+    "title": "Kullback-Leibler Divergence",
+    "validation": "免费 Run 的 8 元素样例仅覆盖标量路径。全量 Submit 验证五项正确性并给出计时。编辑器全选粘贴后回读全文，与候选比对。归档源码取自相应 Accepted 详情页的 Copy code。",
+    "version": "CUDA 128T × 4 float4，分批预读"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "related_problem_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-22/problems/hinge-loss",
+    "https://competition.iquestlab.com/contests/practice-2026-11-22/problems/huber-loss"
+  ],
+  "requires_target_validation": true,
+  "source_candidate": "C-dfbe89a7de80f47e",
+  "source_problem": "practice-2026-11-23-kl-loss",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/kl-loss",
+  "source_sha256": "0a4c0d4a38aeb29875613884c730ec25454adb8a1055ac474334d2a4861083f7",
+  "source_submission": "cmwt9ht6kbgvaoavhvp3lhsl3",
+  "source_task": "official-best",
+  "source_version": 1,
+  "task_families": [
+    "elementwise",
+    "loss"
+  ]
+}

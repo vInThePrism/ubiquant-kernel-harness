@@ -104,6 +104,38 @@ python -m harness.loop --problem gemm-relu --lang cute --eval local --agent code
 3. `docs/DUAL_TRACK.md`：有 ncu 的本地轨 + 无 ncu 的平台轨（含平台实测事实）
 4. `docs/OPEN_QUESTIONS.md`：拿到模拟题后要先验证的事
 
+## 实验审查：成对统计与 IQuest 练习赛经验（来自 ForgeKernel 交接包）
+
+候选在送官网前，用多种缓存条件、基线与候选轮流先跑，再看胜轮和波动，而不是只看一次总时间：
+
+```bash
+# 在有 GPU 的机器上（远程 H20 模式就在 H20 机器上跑，再把 out/ 拷回来）
+python -m harness.review measure --problem kl-loss --baseline OLD.cu --candidate NEW.cu \
+    --conditions cold fixed --groups 5 --iters 65 --out scratch/review
+python -m harness.review confirm scratch/review/timings.tsv scratch/review/checks.log \
+    --cases 5 --groups 5 --conditions cold fixed --baseline-source OLD.cu --candidate-source NEW.cu
+```
+
+`confirm` 给出每个条件的胜轮、节省量中位数、最小到最大、轮间 MAD、逐用例收益、最大回退项，核对日志里的源码哈希，
+并在条件互相矛盾时提示（`decision` 只是建议，是否提交仍由人决定）。`measure` 目前支持 `cold`、`fixed`（warm）、`platform`
+三档；"轮换地址"本地评测尚未实现，见 `harness/review/measure.py` 的说明。每次 B-A-A-B 复测也会在结果里附 `review` 字段。
+
+`python -m harness.experience lessons --problem SLUG` 查 IQuest 练习赛的迁移经验（同名题优先，其次同算子家族；`docs/knowledge/iquest/`，来源与注意事项见该目录的
+`NOTICE.md`）。`python -m harness.experience route --problem SLUG` 按题面信号选算子家族。编码轮与反思轮都附迭代审查指南和家族搜索空间；迁移经验在反思轮每次附、编码轮只在停滞时附（≤1400 字符）。
+
+送官网前的成对复测门：`HARNESS_REVIEW_CONDITIONS="cold fixed"`（默认关，`HARNESS_REVIEW_GROUPS` 默认 3）。复测不过（discard）不提交；条件一胜一负（retest）默认仍送官网裁决，`HARNESS_REVIEW_ON_RETEST=hold` 改为不送。官网结果另记 `official_comparison`（BETTER / UNCERTAIN / NO_CONFIRMED_GAIN，噪声下限 `HARNESS_NOISE_FLOOR_US`）。与 ForgeKernel 竞赛 harness 的逐项对照见 `docs/FORGEKERNEL_COVERAGE.md`。
+
+**题目合同与晋级（ForgeKernel 规则，默认开启）。** `python -m harness.contract sync|show|list|update|unresolved|check --problem SLUG`
+维护带证据的合同（`archive/contracts/`，含题面摘录，不进 git）。驱动每轮同步合同：提交接口字段未核实就不提交；
+T_std 等计分口径变了，旧成绩不再当冠军，基线在新口径下重测；官网结果只有 BETTER 才保留，在噪声内（UNCERTAIN）先用
+`autosubmit submit --repeat 2` 同源码复测一次，仍不确定就保留旧冠军。开关：`HARNESS_CONTRACT=0`（整个合同）、
+`HARNESS_PROMOTION=legacy`（旧晋级规则）、`HARNESS_UNCERTAIN_REPEAT=0`（不复测）。人工核实字段，例如：
+
+```bash
+python -m harness.contract update --problem kl-loss --fields '{"numerical_tolerance": {"atol": 1e-5, "rtol": 1e-5}}' \
+    --note "题面 Correctness 段" --material problems/kl-loss/spec/problem.md
+```
+
 ## 从逐用例证据继续搜索
 
 默认每三次提案，驱动尝试从一个逐用例赢家继续修改。如果总时间输了、某个 shape 却领先当前冠军超过 3%，该候选仍有机会成为父代。多个父代先按派生次数、再按赢得的绝对微秒数排序。缺少可验证的候选源码时，从当前冠军出发。每个新候选仍按所有用例的总成绩晋级。本地配对复测使用工作树里的总冠军作对照。用 `--branch-every 0` 可运行单父代对照实验。

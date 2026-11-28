@@ -1,0 +1,74 @@
+{
+  "elementwise": {
+    "signals": [
+      "output element|each (?:input )?(?:element|value)|逐元素"
+    ],
+    "skill": "index mapping",
+    "plan": "Compare one element per thread with adjacent elements per thread.",
+    "correctness_risk": "Verify the last partially filled group."
+  },
+  "reduction": {
+    "signals": [
+      "reduce (?:over|the)|sum (?:of|across) (?:each|all)|row.wise (?:sum|max)|归约"
+    ],
+    "skill": "group reduction",
+    "plan": "Compare decomposition along the verified reduction axis.",
+    "correctness_risk": "Check accumulation type and order."
+  },
+  "scan": {
+    "signals": [
+      "up to and including|inclusive (?:prefix|scan)|exclusive (?:prefix|scan)|前缀和"
+    ],
+    "skill": "prefix dependencies",
+    "plan": "Trace propagation between partitions against the verified inclusive or exclusive definition.",
+    "correctness_risk": "Check partition carry and boundaries."
+  },
+  "gemm": {
+    "signals": [
+      "matrix (?:multiplication|product)|multiply (?:two|the) matrices|矩阵乘法"
+    ],
+    "skill": "matrix tiling",
+    "plan": "Compare tile shapes that preserve the published dimensions and layouts.",
+    "correctness_risk": "Check contracted dimension tails and accumulation."
+  },
+  "layout": {
+    "signals": [
+      "transpose (?:a|the|each)|permute (?:the )?(?:axes|dimensions)|矩阵转置"
+    ],
+    "skill": "coordinate mapping",
+    "plan": "Compare indexing and shared-tile mappings for the verified permutation.",
+    "correctness_risk": "Check leading dimensions and non-square tails."
+  },
+  "attention": {
+    "signals": [
+      "attention (?:weights|output)|softmax\\s*\\(\\s*q|attention over|注意力权重"
+    ],
+    "skill": "sequence tiling",
+    "plan": "Trace query and key blocks and normalization in the required sequence order.",
+    "correctness_risk": "Check masks, variable lengths and scale."
+  },
+  "normalization": {
+    "signals": [
+      "normalize (?:each|over)|row.wise softmax|root.mean.square|逐行归一化"
+    ],
+    "skill": "row statistics",
+    "plan": "Compare the organization of row statistics and output writes.",
+    "correctness_risk": "Check epsilon, dtype and denominator behavior."
+  },
+  "convolution": {
+    "signals": [
+      "convolv(?:e|ing) (?:the|each)|convolution (?:of|over)|卷积核"
+    ],
+    "skill": "spatial reuse",
+    "plan": "Compare overlapping input tiles under the declared padding and stride.",
+    "correctness_risk": "Check boundary padding and filter origin."
+  },
+  "sparse": {
+    "signals": [
+      "compressed sparse row|segment offsets|稀疏行"
+    ],
+    "skill": "irregular work",
+    "plan": "Partition work using the published row or segment boundaries.",
+    "correctness_risk": "Check empty rows and index bounds."
+  }
+}

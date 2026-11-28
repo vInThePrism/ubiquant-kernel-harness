@@ -1,0 +1,299 @@
+{
+  "account": "KimLyu1997",
+  "as_of": "2026-11-28",
+  "metric": "Official single-problem H20 leaderboard; each ranked account contributes its best result.",
+  "problems": {
+    "practice-2026-11-18-conv-square-3d": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-18/problems/conv-square-3d/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-18/problems/conv-square-3d",
+      "rank": 10,
+      "ranked_accounts": 109,
+      "submission_id": "cmwlrk7ms388szp2qytumsk8v",
+      "transfer_review": {
+        "checks": "计入正反变换、边界补算与临时空间，按输入体积和 K 找到算法切换点。",
+        "direction": "当大卷积受重复计算限制时，先比较直接卷积与分块 FFT，再调频谱复用。"
+      }
+    },
+    "practice-2026-11-18-cosine-similarity": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-18/problems/cosine-similarity/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-18/problems/cosine-similarity",
+      "rank": 31,
+      "ranked_accounts": 96,
+      "submission_id": "cmwmkgyw0bt1azp2qvi06usqn",
+      "transfer_review": {
+        "checks": "看完整行归约的总时间、访存字节与寄存器用量，并复核零范数和非对齐输入。",
+        "direction": "多个统计量读取同一向量时，先试单遍融合，再比较每块的行数与独立累加链数。"
+      }
+    },
+    "practice-2026-11-18-cumprod": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-18/problems/cumprod/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-18/problems/cumprod",
+      "rank": 23,
+      "ranked_accounts": 93,
+      "submission_id": "cmwlr0kl432p211xzin2fsu09",
+      "transfer_review": {
+        "checks": "核对实际 occupancy、跨段进位、最后一段的结果和端到端延迟。",
+        "direction": "把跨块前缀依赖缩成摘要，按可同时驻留的块数决定一轮处理多少输入。"
+      }
+    },
+    "practice-2026-11-19-cumsum": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-19/problems/cumsum/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-19/problems/cumsum",
+      "rank": 15,
+      "ranked_accounts": 125,
+      "submission_id": "cmwnocqolr1ana7s3ddsoba92",
+      "transfer_review": {
+        "checks": "看摘要数、归并开销和总时间，复测分界两侧、非整块尾部的前缀值。",
+        "direction": "比较减少块摘要和增加块内工作两条路径，在不同长度寻找分界。"
+      }
+    },
+    "practice-2026-11-19-diagonal-matmul": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-19/problems/diagonal-matmul/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-19/problems/diagonal-matmul",
+      "rank": 34,
+      "ranked_accounts": 97,
+      "submission_id": null
+    },
+    "practice-2026-11-19-ecc-point-negation": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-19/problems/ecc-point-negation/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-19/problems/ecc-point-negation",
+      "rank": 37,
+      "ranked_accounts": 95,
+      "submission_id": null
+    },
+    "practice-2026-11-20-edge-detect": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-20/problems/edge-detect/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-20/problems/edge-detect",
+      "rank": 13,
+      "ranked_accounts": 103,
+      "submission_id": "cmwpl0yudgc7ahynqzxrxz86z",
+      "transfer_review": {
+        "checks": "把两遍核和摘要归并都计时，同时核对边界像素与峰值为零的图。",
+        "direction": "需要全图统计量时，对照保留中间图与局部重算，再决定是否细调线程布局。"
+      }
+    },
+    "practice-2026-11-20-elu": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-20/problems/elu/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-20/problems/elu",
+      "rank": 18,
+      "ranked_accounts": 90,
+      "submission_id": "cmwpmi0gqgric92rsxbyshgrv",
+      "transfer_review": {
+        "checks": "比较不同输入符号分布下的误差和耗时，重点检查零附近、极端负值与运行时参数。",
+        "direction": "把负半轴的计算成本与张量读写成本分开试，再组合有希望的改动。"
+      }
+    },
+    "practice-2026-11-20-frobenius-norm": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-20/problems/frobenius-norm/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-20/problems/frobenius-norm",
+      "rank": 29,
+      "ranked_accounts": 90,
+      "submission_id": "cmwpmme1ago6g14fhbh0ve0m7",
+      "transfer_review": {
+        "checks": "在可驻留容量两侧看总时间、同步次数和重读字节，核对统一缩放与边界。",
+        "direction": "全局归约后还要写原输入时，比较驻留保留与重读两种策略。"
+      }
+    },
+    "practice-2026-11-21-gelu": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-21/problems/gelu/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-21/problems/gelu",
+      "rank": 9,
+      "ranked_accounts": 83,
+      "submission_id": "cmwqv3anwwvku92rsvjqw9hj6",
+      "transfer_review": {
+        "checks": "按值域检查误差与饱和区，分别量冷缓存和重复调用的完整入口。",
+        "direction": "先试数值等价的表达式变换，再单独测写回的缓存策略。"
+      }
+    },
+    "practice-2026-11-21-gemm-relu": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-21/problems/gemm-relu/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-21/problems/gemm-relu",
+      "rank": 32,
+      "ranked_accounts": 73,
+      "submission_id": null
+    },
+    "practice-2026-11-21-hard-sigmoid": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-21/problems/hard-sigmoid/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-21/problems/hard-sigmoid",
+      "rank": 6,
+      "ranked_accounts": 70,
+      "submission_id": "cmwqwg8kcx3yx14fhbwiiuql6",
+      "transfer_review": {
+        "checks": "对比固定与轮换地址，观察带宽、每项延迟和 cluster 分派边界。",
+        "direction": "低计算密度的激活优先试向量访存、块遍历顺序和缓存窗口。"
+      }
+    },
+    "practice-2026-11-22-hinge-loss": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-22/problems/hinge-loss/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-22/problems/hinge-loss",
+      "rank": 16,
+      "ranked_accounts": 80,
+      "submission_id": "cmwryhy481zm1hm5xqjnp5bc1",
+      "transfer_review": {
+        "checks": "查分界两侧的单项耗时、折点数值及小输入回退对总分的影响。",
+        "direction": "工作集跨过缓存容量时，将小输入和长流分开测，分别选择分块与写回。"
+      }
+    },
+    "practice-2026-11-22-histogram": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-22/problems/histogram/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-22/problems/histogram",
+      "rank": 24,
+      "ranked_accounts": 70,
+      "submission_id": null
+    },
+    "practice-2026-11-22-huber-loss": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-22/problems/huber-loss/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-22/problems/huber-loss",
+      "rank": 19,
+      "ranked_accounts": 69,
+      "submission_id": "cmwrz56x324ndoaoi6pextik9",
+      "transfer_review": {
+        "checks": "分组改变输入长度和地址复用，核对损失折点、每项净收益与总时间。",
+        "direction": "两路输入访问量相近时，交换各自的缓存策略，检查是否值得区别处理。"
+      }
+    },
+    "practice-2026-11-23-kl-loss": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/kl-loss/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/kl-loss",
+      "rank": 19,
+      "ranked_accounts": 104,
+      "submission_id": "cmwtmshkre5ydoaoig6ppoxbg",
+      "transfer_review": {
+        "checks": "同时看加载并行度与寄存器压力，并覆盖稀疏目标、零值和切换边界。",
+        "direction": "双输入流上比较先加载后计算的分组深度，再按张量字节数决定分派。"
+      }
+    },
+    "practice-2026-11-23-layer-norm": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/layer-norm/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/layer-norm",
+      "rank": 22,
+      "ranked_accounts": 92,
+      "submission_id": "cmwtlxa5jdzreteigzo26j42a",
+      "transfer_review": {
+        "checks": "分行长报告时间，核对每行统计量、共用参数读取、驻留数与共享内存。",
+        "direction": "跨行共享仿射参数时，先比较线程映射；长行再比较保留尾部与重读。"
+      }
+    },
+    "practice-2026-11-23-leaky-relu": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/leaky-relu/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/leaky-relu",
+      "rank": 16,
+      "ranked_accounts": 90,
+      "submission_id": "cmwtef8wrchtthm5xp2s8l0ha",
+      "transfer_review": {
+        "checks": "把小于和大于 L2 工作集的测例分开，检查每种策略的符号与分界处回退。",
+        "direction": "从相似激活迁移块布局，同时将原题的写回策略单独做对照。"
+      }
+    },
+    "practice-2026-11-24-log-softmax": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-24/problems/log-softmax/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-24/problems/log-softmax",
+      "rank": 40,
+      "ranked_accounts": 95,
+      "submission_id": null
+    },
+    "practice-2026-11-24-lower-trig-matmul": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-24/problems/lower-trig-matmul/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-24/problems/lower-trig-matmul",
+      "rank": 49,
+      "ranked_accounts": 85,
+      "submission_id": null
+    },
+    "practice-2026-11-24-matmul-swish": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-24/problems/matmul-swish/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-24/problems/matmul-swish",
+      "rank": 24,
+      "ranked_accounts": 77,
+      "submission_id": "cmwuycb2a66szyxqhdhq7j4js",
+      "transfer_review": {
+        "checks": "把清零、原子累加和激活都计入总时间，检查尾块、不同 scale 和多分片的数值误差。",
+        "direction": "GEMM 并行度不足时比较分 K 与不分 K，再将精度补偿与尾部融合一起验证。"
+      }
+    },
+    "practice-2026-11-25-matrix-power": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-25/problems/matrix-power/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-25/problems/matrix-power",
+      "rank": 85,
+      "ranked_accounts": 103,
+      "submission_id": null
+    },
+    "practice-2026-11-25-max-pool-3d": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-25/problems/max-pool-3d/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-25/problems/max-pool-3d",
+      "rank": 74,
+      "ranked_accounts": 101,
+      "submission_id": null
+    },
+    "practice-2026-11-25-min-spanning-tree": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-25/problems/min-spanning-tree/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-25/problems/min-spanning-tree",
+      "rank": 54,
+      "ranked_accounts": 91,
+      "submission_id": null
+    },
+    "practice-2026-11-26-rms-norm": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-26/problems/rms-norm/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-26/problems/rms-norm",
+      "rank": 91,
+      "ranked_accounts": 132,
+      "submission_id": null
+    },
+    "practice-2026-11-26-selu": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-26/problems/selu/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-26/problems/selu",
+      "rank": 45,
+      "ranked_accounts": 154,
+      "submission_id": "cmwy0iebwf9guk34i13rnm2mo",
+      "transfer_review": {
+        "checks": "比较工作集跨档前后的带宽和总时间，同时检查零附近的相消、饱和值及非对齐输入。",
+        "direction": "对按元素计算的激活，分开扫描每线程向量数和指数表达式，再合并分派。"
+      }
+    },
+    "practice-2026-11-26-softmax": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-26/problems/softmax/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-26/problems/softmax",
+      "rank": 65,
+      "ranked_accounts": 137,
+      "submission_id": null
+    },
+    "practice-2026-11-27-threshold": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-27/problems/threshold/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-27/problems/threshold",
+      "rank": 18,
+      "ranked_accounts": 154,
+      "submission_id": "cmwzmnzp0fdirujxmx7m725cx",
+      "transfer_review": {
+        "checks": "检查历史候选两两排序一致率、调换顺序后的逐轮差值、各尺寸对总收益的贡献。",
+        "direction": "用已提交版本校准计时条件，再根据官网分项选择工作集最大的下一组对照。"
+      }
+    },
+    "practice-2026-11-27-triplet-margin": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-27/problems/triplet-margin/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-27/problems/triplet-margin",
+      "rank": 19,
+      "ranked_accounts": 135,
+      "submission_id": "cmwzodajngkxjlsmxiaqehee1",
+      "transfer_review": {
+        "checks": "看逐形状贡献、各条件胜轮与退幅、独立高精度参考及实际提交源码的哈希。",
+        "direction": "先按形状筛归约和加载策略，再测合并后的完整入口；缓存条件分歧时用官网检验预测。"
+      }
+    },
+    "practice-2026-11-27-upper-trig-matmul": {
+      "leaderboard_url": "https://competition.iquestlab.com/contests/practice-2026-11-27/problems/upper-trig-matmul/leaderboard",
+      "problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-27/problems/upper-trig-matmul",
+      "rank": 29,
+      "ranked_accounts": 142,
+      "submission_id": "cmwzmzv2xfke0mnnvukrht905",
+      "transfer_review": {
+        "checks": "整段计入 pack 和乘法，核对超差、非有限值、结构性零及边界尺寸，用多种子总时间与官网回执选父版。",
+        "direction": "先减少无用计算，再分阶段定位打包、主乘与发射开销；以数值边界筛选低精度路线。"
+      }
+    }
+  },
+  "selection": {
+    "2026-11-18/2026-11-23": "Rank / ranked accounts ≤ 1/3.",
+    "2026-11-24/2026-11-26": "Two best relative ranks of the nine problems, both within the top third.",
+    "2026-11-27": "All three problems, including the H20 and official submission workflow."
+  },
+  "timezone": "Asia/Shanghai"
+}

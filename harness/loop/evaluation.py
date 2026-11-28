@@ -63,7 +63,22 @@ def per_case_gain(result: dict) -> float:
     return gain if counted else 0.0
 
 
-def run_evaluation(file, incumbent, mode, st, margin, measure, gpu_lock, *, before_platform=None, targeted=None):
+def review_gate(review, decision_policy: str | None = None) -> tuple[str, dict]:
+    """送官网前的多条件成对复测（harness.review）。返回 (gate, report)。
+
+    review() 跑完 measure 并返回 paired.confirm 的报告。decision 为 keep_for_official 放行，discard 拦下；
+    retest（条件一胜一负、轮数不足）按 HARNESS_REVIEW_ON_RETEST：submit（默认，按迭代审查指南用一次官网试投裁决）或 hold。"""
+    report = review()
+    decision = report.get("decision")
+    if decision == "keep_for_official":
+        return "keep", report
+    if decision == "retest" and (decision_policy or os.getenv("HARNESS_REVIEW_ON_RETEST", "submit")) == "submit":
+        return "keep", report
+    return "lose", report
+
+
+def run_evaluation(file, incumbent, mode, st, margin, measure, gpu_lock, *, before_platform=None, targeted=None,
+                   review=None, promote=None):
     """Screen locally, confirm against the incumbent, then return the decision evidence."""
     if mode != "platform":
         with gpu_lock:
@@ -89,6 +104,10 @@ def run_evaluation(file, incumbent, mode, st, margin, measure, gpu_lock, *, befo
                 local["backend"] = "local"
                 local["samples_us"] = [x["total_us"] for x in samples]
                 local["paired_reference_us"] = min(a1["total_us"], a2["total_us"])
+                # 审查统计：B-A-A-B 两对（A1-B1、A2-B2）的节省量，附胜轮与波动，只记录不参与决策
+                from harness.review.paired import summarize_pairs
+                local["review"] = summarize_pairs([a1["total_us"], a2["total_us"]],
+                                                  [samples[0]["total_us"], b2["total_us"]])
             if mode == "local" or decide(local, st.best_local_us, margin) == "invalid":
                 return local
             # 有同一次调用里重测的冠军时只和它比；否则退回基线时测到的冠军时间。
@@ -105,18 +124,29 @@ def run_evaluation(file, incumbent, mode, st, margin, measure, gpu_lock, *, befo
             local["submit_bar_us"] = bar
             if gate != "keep":
                 return {**local, "screen_decision": gate}
+            if review is not None and incumbent is not None:
+                gate, report = review_gate(review)
+                local["review_confirm"] = report
+                if gate != "keep":
+                    return {**local, "screen_decision": gate,
+                            "reason": f"paired review: {report.get('decision')}"}
     result = before_platform() if before_platform is not None else None
     if result is None:
         result = measure("platform", file, "candidate")
     result["backend"] = "platform"
     if mode == "local+platform":
         result["local_total_us"] = local["total_us"]
+        if "review_confirm" in local:
+            result["review_confirm"] = local["review_confirm"]
         result["local_cases"] = local.get("cases", [])
     # Only spend a second slot on a provisional improvement. Preserve both observations.
     # 平台评测默认不复测：平台成绩本身就是正式成绩（内部已多次计时），复测要么再花一次名额，
     # 要么被 autosubmit 的同源码去重返回同一个提交 ID → 被判 Unconfirmed，所有提升都被丢掉
     # （2026-11-25 实测：matrix-power 2980 μs、max-pool-3d 5620 μs 都因此没成为父代）。
     confirm = os.environ.get("HARNESS_PLATFORM_CONFIRM") == "1"
+    if promote is not None and not confirm:
+        # ForgeKernel 晋级规则（driver.forgekernel_promotion）：BETTER 才保留，UNCERTAIN 同源码复测一次
+        return promote(result, lambda: measure("platform", file, "repeat"))
     if confirm and st.best_total_us and decide(result, st.best_total_us, margin) == "keep":
         repeat = measure("platform", file, "candidate")
         result["submission_ids"] = [result.get("submission_id"), repeat.get("submission_id")]

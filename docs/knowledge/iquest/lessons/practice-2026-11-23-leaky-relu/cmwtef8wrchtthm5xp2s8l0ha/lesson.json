@@ -1,0 +1,209 @@
+{
+  "conditions": {
+    "gpu_model": "NVIDIA H20",
+    "measured_cases": [
+      "4096x4096, alpha=0.01",
+      "4096x4096, alpha=0.05",
+      "4096x4096, alpha=0.1",
+      "4096x4096, alpha=0.2",
+      "6144x4096, alpha=0.01",
+      "6144x4096, alpha=0.05",
+      "6144x4096, alpha=0.1",
+      "6144x4096, alpha=0.2"
+    ]
+  },
+  "current_problem_evidence": null,
+  "demonstrated_transfer_urls": [],
+  "hypothesis": "按完整分块的输出字节数选择写回策略。每个 warp 的两次 float4 访问覆盖相邻的两个 512 字节区段。",
+  "id": "lesson-7cb7950b50f3b2e83238",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "4096x4096, alpha=0.01",
+      "4096x4096, alpha=0.05",
+      "4096x4096, alpha=0.1",
+      "4096x4096, alpha=0.2",
+      "6144x4096, alpha=0.01",
+      "6144x4096, alpha=0.05",
+      "6144x4096, alpha=0.1",
+      "6144x4096, alpha=0.2"
+    ],
+    "case_count": 8,
+    "checked_at": "2026-11-23T23:16:40+08:00",
+    "contest": "2026-11-23",
+    "correctness": "阈值按向量化完整分块的字节数计算。输入和输出都须 16 字节对齐。访问顺序须恰好覆盖每个分块，激活函数保留运行时 alpha。回执覆盖 H20、两种形状和四个 alpha。",
+    "current_target_us": 390,
+    "evidence_scope": "每版各一次官网正式计时，共 22 次提交，64 MiB 与 96 MiB 两档。第 16 至 22 次的负向结构试验已经保存为回执、源码和候选台账。",
+    "fallback": "扩展启动失败后用普通启动执行同一特化。未对齐数据和尾部元素走标量核，空输入直接返回。",
+    "file_bytes": 4747,
+    "file_sha256": "9019479482a3d2027d94180868b3e986b6fcab82b2d9183cfc9f54db43b22aba",
+    "followup_recheck": {
+      "best_points": 997.4853,
+      "best_submission_id": "cmwtef8wrchtthm5xp2s8l0ha",
+      "best_total_gpu_us": 390.51,
+      "checked_at": "2026-11-24T03:57:09+08:00",
+      "local_kernel_compilations": 0,
+      "local_kernel_runs": 0,
+      "run_count": 7,
+      "source": "官网已登录的个人提交详情页与题目页",
+      "submissions_added": [
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22
+      ],
+      "submit_count": 7
+    },
+    "gap_to_target_us": 0.51,
+    "gpu": "H20",
+    "historical_record_paths": [
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/history.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/personal-submissions.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v08-source.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v08-receipt.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v09-source.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v09-receipt.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v11-source.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v11-receipt.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v12-source.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v12-receipt.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v13-source.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v13-receipt.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v14-source.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v14-receipt.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v15-source.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v15-receipt.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v16-source.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v16-receipt.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v17-source.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v17-receipt.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v18-source.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v18-receipt.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v19-source.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v19-receipt.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v20-source.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v20-receipt.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v21-source.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v21-receipt.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v22-source.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/history/v22-receipt.json"
+    ],
+    "implementation": "不超过 64 MiB 时使用 __stcs 流式写回并省去输出缓存窗口。超过 64 MiB 时普通写回，对输出前缀设置最多 64 MiB 的 L2 persisting 窗口。每个 512 线程 CTA 处理 4096 个元素，先处理末 32 MiB，读取使用 ld.global.cg.L2::128B.v4.f32。偶数网格请求双 CTA cluster 和 Spread 调度。",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "observation": "Hard Sigmoid spread128 的分块遍历、缓存与调度在本题第 8 次迁移成功。该题内结构是本轮起点。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwqwg8kcx3yx14fhbwiiuql6"
+      },
+      {
+        "observation": "第 7 次为 510.35 μs。第 8 次移植整套结构后为 392.61 μs，整题减少 117.74 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt65d9yand9oaoih77cryk2"
+      },
+      {
+        "observation": "第 9 次为 393.49 μs。所有完整块均使用流式写回，移除输出 L2 窗口，保留原 CTA 内向量步距。与第 8 次相比，64 MiB 的四项全部变快，96 MiB 的四项全部变慢。两种设置同时改变了写回指令和缓存窗口。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtebb9lcfsz70l1mo2fg2cv"
+      },
+      {
+        "observation": "第 10 次为 390.51 μs。按 64 MiB 分派写回策略，每个 warp 的两次向量访问改为相邻的两个 512 字节区段。两项改动随同一次正式提交测得，单项贡献尚待分别测量。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtef8wrchtthm5xp2s8l0ha"
+      },
+      {
+        "observation": "第 11 次为 391.63 μs。对 0 < alpha ≤ 1 的向量路径改用乘法加 fmaxf，其他 alpha 走标量路径。本轮四个 alpha 均进入 fmaxf 特化。该式在此系数范围内适用于有限实数。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtegu5gchyvoaoi2tdyrw9f"
+      },
+      {
+        "observation": "第 12 次为 393.14 μs。在大张量中按 tile 区分窗口内外，前缀普通写回，窗口外流式写回。这是同一个内核内按输出位置选择写回指令。大形状四项计时均高于第 10 次。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtei6gjci9woaoibd54pc2n"
+      },
+      {
+        "observation": "第 13 次为 393.62 μs。每个 4096 元素分块交给两个 256 线程 CTA，交错分配 warp。4096 元素的逻辑分块保持原大小，物理 CTA 数量翻倍。两种形状的八项计时均高于第 10 次。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtek4necio9oaoiqckww74w"
+      },
+      {
+        "observation": "第 14 次为 399.44 μs。同一 CTA 配对处理张量两个半区中相隔半个张量的 4096 元素分块。配对访问增加了每块的独立访存，也改变了网格规模和访问次序。八项计时均高于第 10 次。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtemg9icj7doavhu8tokh0g"
+      },
+      {
+        "observation": "第 15 次为 393.42 μs。小张量流式路径改用普通启动，大张量沿用第 10 版。两版大张量沿用相同路径，其分项也有波动。整题差额不能全归于小张量的启动方式。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtenysscjj6ks4ki6z23rce"
+      },
+      {
+        "observation": "第 16 次为 390.61 μs。32 位分块索引和显式偏移上界。总耗时比第 10 次高 0.10 μs，属于单次官方测量的波动范围，不能据此替换最佳版本。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtne2toea0vteig5dfw19ut"
+      },
+      {
+        "observation": "第 17 次为 400.75 μs。256 线程，每线程 4 个 float4。两种形状的八项计时均高于第 10 次，较大的单次退化说明降低 CTA 线程数和增大每线程向量负担不适合本题。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtnnvt7ecpmoavh1c2q47mq"
+      },
+      {
+        "observation": "第 18 次为 392.21 μs。输入使用 ld.global.ca.L2::128B。总耗时比第 10 次高 1.70 μs，ca 缓存修饰符没有超过 cg 版本。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtnqbawedjdhm5xax25056x"
+      },
+      {
+        "observation": "第 19 次为 399.61 μs。两个逻辑 tile 顺序交给同一 CTA。两种形状的八项计时均高于第 10 次，减少 CTA 数量并在 CTA 内串行处理两个 tile 会抵消并行度收益。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtnwsmveco8mcitkqt64s5x"
+      },
+      {
+        "observation": "第 20 次为 482.19 μs。1024 线程，每线程 1 个 float4。总耗时退化到 482.19 μs，1024 线程 CTA 在本题上明显不适合，后续搜索固定回到 512 线程。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtnz0zxed3mmcitjtug6kq7"
+      },
+      {
+        "observation": "第 21 次为 392.07 μs。__launch_bounds__(512, 2)。总耗时比第 10 次高 1.56 μs，显式 launch bounds 没有带来可复现的收益。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwto0hetefemoavhqasx99nz"
+      },
+      {
+        "observation": "第 22 次为 391.81 μs。向量内核输入输出声明 __restrict__。总耗时比第 10 次高 1.30 μs，restrict 约束没有超过现有版本。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwto1t8uefogoavhkgzz139t"
+      }
+    ],
+    "official_measurements_of_this_source": 1,
+    "official_runtime": 390.51,
+    "points": 997.4853,
+    "previous_best_submission": "cmwt65d9yand9oaoih77cryk2",
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/receipt.json",
+    "receipt_sha256": "7f5cdba468c50c87a7d6bb3163f965e08068dc20394b0abc0021ea0296fe2b6a",
+    "runtime_unit": "μs",
+    "screenshot_path": "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/official.jpg",
+    "selection": "本题 22 次个人提交中的唯一最高分",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwtef8wrchtthm5xp2s8l0ha/source.cu",
+    "structure": "按完整分块的输出字节数选择写回策略。每个 warp 的两次 float4 访问覆盖相邻的两个 512 字节区段。",
+    "submission_id": "cmwtef8wrchtthm5xp2s8l0ha",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwtef8wrchtthm5xp2s8l0ha",
+    "title": "Leaky ReLU",
+    "transfer_lineage": {
+      "baseline_us": 510.35,
+      "decision": "Leaky ReLU 前七次提交逐步调整向量读取、展开和线程数。第七次为 510.35 μs。第八次迁移整套分块遍历、缓存窗口和 cluster 调度，八项均通过。",
+      "followup_origin": "根据本题第 8 与第 9 次分项选择写回策略，再结合 warp 连续布局。",
+      "followup_submission": "cmwtef8wrchtthm5xp2s8l0ha",
+      "followup_us": 390.51,
+      "result_us": 392.61,
+      "source_submission": "cmwqwg8kcx3yx14fhbwiiuql6",
+      "target_baseline_submission": "cmwt5shqxal29oavhsxaiiwgl",
+      "target_submission": "cmwt65d9yand9oaoih77cryk2"
+    },
+    "version": "本题第 10 次提交"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "related_problem_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-21/problems/hard-sigmoid",
+    "https://competition.iquestlab.com/contests/practice-2026-11-21/problems/gelu",
+    "https://competition.iquestlab.com/contests/practice-2026-11-20/problems/elu"
+  ],
+  "requires_target_validation": true,
+  "source_candidate": "C-d2f39959ffbdcdde",
+  "source_problem": "practice-2026-11-23-leaky-relu",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/leaky-relu",
+  "source_sha256": "499d8256e9e45d924b84516a28aaef3e9ec2714cd3e049640595fff0ce771d44",
+  "source_submission": "cmwtef8wrchtthm5xp2s8l0ha",
+  "source_task": "official-best",
+  "source_version": 1,
+  "task_families": [
+    "elementwise",
+    "activation"
+  ]
+}

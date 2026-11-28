@@ -58,6 +58,26 @@ def prior_result(contest: str, problem: str, code_sha: str, log: Path = DEFAULT_
     return None
 
 
+def determined_results(contest: str, problem: str, code_sha: str, log: Path = DEFAULT_LOG) -> list[dict]:
+    """同一源码已有的确定评测结果（网页出错、被拒、取消的不算），按时间顺序。"""
+    return [r for r in submit_rows(contest, log)
+            if r.get("problem") == problem and r.get("code_sha256") == code_sha and not r.get("cached")
+            and r.get("status") not in ("HARNESS_ERROR", "LINT_ERROR", "BUDGET_EXHAUSTED", "CANCELLED", None)]
+
+
+def repeat_refusal(contest: str, problem: str, code_sha: str, limit: int, log: Path = DEFAULT_LOG) -> str | None:
+    """同源码复测（ForgeKernel 的 repeat_candidate）：只复测已 ACCEPTED 的源码，且该源码的确定结果少于 limit 次。
+    返回拒绝原因；None 表示允许再交一次（仍要过 refusal 的名额检查）。"""
+    done = determined_results(contest, problem, code_sha, log)
+    if not done:
+        return None
+    if any(r.get("status") != "ACCEPTED" for r in done):
+        return "该源码有非 ACCEPTED 的结果，不复测"
+    if len(done) >= limit:
+        return f"该源码已正式评测 {len(done)} 次（复测上限 {limit}）"
+    return None
+
+
 def refusal(contest: str, problem: str, log: Path = DEFAULT_LOG, path: Path = LIMITS) -> str | None:
     """返回拒绝原因；None 表示可以提交。调用方必须持有评测锁。"""
     lim = read_limits(path)

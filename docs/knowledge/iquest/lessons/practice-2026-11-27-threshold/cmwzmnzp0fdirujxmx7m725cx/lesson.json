@@ -1,0 +1,67 @@
+{
+  "conditions": {
+    "compiler_version": "UNKNOWN",
+    "gpu_model": "NVIDIA H20",
+    "numerical_tolerance": "UNKNOWN",
+    "shape_constraints": [
+      "1024x768, threshold=64",
+      "1024x768, threshold=128",
+      "1024x768, threshold=192",
+      "1920x1080, threshold=64",
+      "1920x1080, threshold=128",
+      "1920x1080, threshold=192",
+      "3840x2160, threshold=64",
+      "3840x2160, threshold=128",
+      "3840x2160, threshold=192"
+    ],
+    "stride_layout_constraints": "Contiguous row-major grayscale image.",
+    "supported_dtypes": [
+      "float32"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "大图反复使用同一对缓冲区时，分别调整输入和输出的 L2 优先区间。用轮换地址和改阈值预热检验效果。",
+  "id": "lesson-4ede62bd300d359697a1",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "case_count": 9,
+    "correctness": "每次读取现有像素，严格用 x > threshold 写 255 或 0。通用入口覆盖非对齐与尾部，边界检查包括阈值相等、NaN 和守卫区。两个实现各在独立进程中计时，隔离上下文的 L2 配额。",
+    "file_bytes": 7111,
+    "file_sha256": "659139c8ea883817aca48f45c8f313a36cfdedaa94c19e9142f0b5ec3971e384",
+    "gpu": "NVIDIA H20",
+    "h20_replay_path": "shared_knowledge/official_solutions/practice-2026-11-27-threshold/cmwzmnzp0fdirujxmx7m725cx/h20-replay.zip",
+    "h20_replay_sha256": "d830f565da693f33a874a492ecf8ef1fa689edadc9804e94de1733e3257a71fd",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "evidence_path": "docs/competition_harness/IQUEST_2026_11_27.md",
+        "observation": "两轮同址预热分别快 0.352 和 0.416 µs，轮换地址分别快 1.024 和 0.928 µs，冷缓存一胜一负。线上 80.35 → 78.70 µs，主要收益来自三组 4K。"
+      }
+    ],
+    "official_runtime": 78.7,
+    "points": 1457.5371,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-27-threshold/cmwzmnzp0fdirujxmx7m725cx/receipt.json",
+    "receipt_sha256": "6f167077d6af55731d39c3371172d96a15d96bd5b6fbec7efd5d1156729c092a",
+    "runtime_unit": "us",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-27-threshold/cmwzmnzp0fdirujxmx7m725cx/solution.cu",
+    "structure": "4K 图像重复地址时用 256 线程、每线程两个 float4。把 64 个 tile 组成一组，组逆序、组内正序。输入末 3/16 和输出末 23/32 提高 L2 优先级，申请 30 MiB persisting L2。新缓冲区和其他支持尺寸申请 11.25 MiB。",
+    "submission_id": "cmwzmnzp0fdirujxmx7m725cx",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwzmnzp0fdirujxmx7m725cx",
+    "title": "Image Thresholding",
+    "version": "2026-11-28",
+    "workflow_path": "docs/competition_harness/IQUEST_2026_11_27.md"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "requires_target_validation": true,
+  "source_candidate": "C-fee77c7196a70082",
+  "source_problem": "practice-2026-11-27-threshold",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-27/problems/threshold",
+  "source_sha256": "7998a607b86ffc50a39d779742501efe47d41e6b2e2ce4fc332c45b55d8adc87",
+  "source_submission": "cmwzmnzp0fdirujxmx7m725cx",
+  "source_task": "website-h20",
+  "source_version": 1,
+  "task_families": [
+    "elementwise"
+  ]
+}

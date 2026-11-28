@@ -1,0 +1,203 @@
+{
+  "conditions": {
+    "gpu_model": "NVIDIA H20",
+    "measured_cases": [
+      "N=1048576",
+      "N=4194304",
+      "N=16777216",
+      "N=67108864",
+      "Sparse_targets"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "H20 FP32 KL Loss。小输入按 128 线程分块，每线程处理两组 float4。每个张量达到 64 MiB 时改用 256 线程，每线程处理四组 float4。 每组从 predictions 和 targets 各读一个 float4。第一段展开循环逐组读取两路输入，第二段展开循环逐组计算并写回。大输入每个线程在源码中先发起四组读取，前一版每读两组就计算并写回。相邻线程访问相邻向量。",
+  "id": "lesson-3a5da9d53767560897de",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "N=1048576",
+      "N=4194304",
+      "N=16777216",
+      "N=67108864",
+      "Sparse_targets"
+    ],
+    "case_count": 5,
+    "comparison": {
+      "comparison_metric": "official_score",
+      "comparison_outcome": "UNCERTAIN",
+      "local_promotion_action": "hold",
+      "official_measurements_per_version": 1,
+      "official_total_us": 306.8,
+      "per_case": [
+        {
+          "case": "N=1048576",
+          "official_us": 6.69,
+          "previous_us": 6.82,
+          "saved_us": 0.13
+        },
+        {
+          "case": "N=4194304",
+          "official_us": 17.73,
+          "previous_us": 17.82,
+          "saved_us": 0.09
+        },
+        {
+          "case": "N=16777216",
+          "official_us": 57.79,
+          "previous_us": 58.27,
+          "saved_us": 0.48
+        },
+        {
+          "case": "N=67108864",
+          "official_us": 218.16,
+          "previous_us": 218.96,
+          "saved_us": 0.8
+        },
+        {
+          "case": "Sparse_targets",
+          "official_us": 6.43,
+          "previous_us": 6.59,
+          "saved_us": 0.16
+        }
+      ],
+      "previous_submission": "cmwtffhe1cozrks4kt9h4qxl9",
+      "previous_total_us": 308.46,
+      "previous_url": "https://competition.iquestlab.com/submissions/cmwtffhe1cozrks4kt9h4qxl9",
+      "saved_us": 1.66,
+      "score_improvement": 5.3913,
+      "score_tolerance": 9.94625,
+      "submission": "cmwtmshkre5ydoaoig6ppoxbg",
+      "tolerance_source": "one_percent_fallback",
+      "url": "https://competition.iquestlab.com/submissions/cmwtmshkre5ydoaoig6ppoxbg"
+    },
+    "contest": "2026-11-23",
+    "correctness": "两路输入分别截断至 1e-10。用快速 log2 求差，再乘以截断目标与 ln(2) 的乘积。按原始目标是否大于零选择结果。舍入依赖计算顺序，迁移时需用目标题目的精度标准复核。",
+    "fallback": "三指针 16 字节对齐时使用向量分块。尾部及未对齐输入使用标量 grid-stride 核。流式启动不支持窗口时使用普通启动。",
+    "file_bytes": 4587,
+    "file_sha256": "0a29e901c646ffb26579ac998be7156cf30862d00ba7916b31c56ba4f0c38641",
+    "gpu": "H20",
+    "implementation": "每组从 predictions 和 targets 各读一个 float4。第一段展开循环逐组读取两路输入，第二段展开循环逐组计算并写回。大输入每个线程在源码中先发起四组读取，前一版每读两组就计算并写回。相邻线程访问相邻向量。 大输入先遍历末端 16 MiB，再遍历前部。预测值使用 __ldcg，目标值使用 __ldcs，单次启动为前 64 MiB 输出设置 L2 窗口。",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "observation": "前次最佳 364.94 μs，本次最佳 315.28 μs，差 49.66 μs。两轮时段不同，多个用例的固定开销变化，无法把全部收益归因于某一代码改动。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwsucjz17v3t5k4ssftdhf20"
+      },
+      {
+        "observation": "Triton 固定 1024 元素、4 warp 为 330.38 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt98t08bd7rmcitqtkz9b02"
+      },
+      {
+        "observation": "同轮 Triton 自动选择分块和 warp 数为 317.84 μs，比固定配置低 12.54 μs，67M 从 234.24 降到 224.72 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt9ao43beru5k4sccsk9rei"
+      },
+      {
+        "observation": "Triton 同时改变 L2 加载、对数表达式及配置范围后为 322.66 μs。该对照仅支持整组改动的结论。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt9d71xbg2mks4kwc7686pe"
+      },
+      {
+        "observation": "Triton 反向分块遍历为 318.11 μs，与正向的差距只有 0.27 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt9fe41benwmcitrthlf1w0"
+      },
+      {
+        "observation": "CUDA 合并分批加载为 315.28 μs，67M 为 222.66 μs。各项按官网显示值保留，总时间使用官网汇总。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt9ht6kbgvaoavhvp3lhsl3"
+      },
+      {
+        "observation": "在同一 CUDA 方案上把网格上限设为 1248 个块并跨步遍历后为 336.16 μs，67M 用例为 239.95 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt9jdv3bhdghm5x5jn64iqo"
+      },
+      {
+        "observation": "扩为八组 float4 同时预读并引入 restrict 后为 329.41 μs，1M 和稀疏用例分别为 8.53 和 8.48 μs。寄存器占用未实测。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt9ky8lbh6eteigsys16ucy"
+      },
+      {
+        "case_times_us": {
+          "N=1048576": 6.85,
+          "N=16777216": 61.89,
+          "N=4194304": 18.53,
+          "N=67108864": 225.82,
+          "Sparse_targets": 6.72
+        },
+        "observation": "仅在大输入启用双 CTA spread，五项合计比 315.28 μs 慢 4.53 μs。",
+        "official_total_us": 319.81,
+        "points": 959.3457,
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtfbdluco4lhm5xkxlgqqne"
+      },
+      {
+        "case_times_us": {
+          "N=1048576": 7.07,
+          "N=16777216": 59.17,
+          "N=4194304": 18.83,
+          "N=67108864": 220.93,
+          "Sparse_targets": 6.88
+        },
+        "observation": "使用普通分块调度，组合输入加载提示、输出缓存窗口和后缀优先遍历。比 315.28 μs 快 2.40 μs。",
+        "official_total_us": 312.88,
+        "points": 980.5836,
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtfdo3zcobb5k4spc018d30"
+      },
+      {
+        "case_times_us": {
+          "N=1048576": 6.82,
+          "N=16777216": 58.27,
+          "N=4194304": 17.82,
+          "N=67108864": 218.96,
+          "Sparse_targets": 6.59
+        },
+        "observation": "保留缓存策略，联合调整两种分块和 log2 表达式。比 312.88 μs 快 4.42 μs。各改动的独立贡献尚未测量。",
+        "official_total_us": 308.46,
+        "points": 994.625,
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtffhe1cozrks4kt9h4qxl9"
+      },
+      {
+        "case_times_us": {
+          "N=1048576": 6.69,
+          "N=16777216": 57.79,
+          "N=4194304": 17.73,
+          "N=67108864": 218.16,
+          "Sparse_targets": 6.43
+        },
+        "observation": "两次官方 Accepted 回执从 308.46 μs 到 306.80 μs，降幅 1.66 μs。67M 从 218.96 降到 218.16 μs，16M 从 58.27 降到 57.79 μs。每个版本各有一次正式计时。",
+        "official_total_us": 306.8,
+        "points": 1000.0163,
+        "previous_url": "https://competition.iquestlab.com/submissions/cmwtffhe1cozrks4kt9h4qxl9",
+        "saved_us": 1.66,
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtmshkre5ydoaoig6ppoxbg"
+      }
+    ],
+    "official_runtime": 306.8,
+    "points": 1000.0163,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-23-kl-loss/cmwtmshkre5ydoaoig6ppoxbg/receipt.json",
+    "receipt_sha256": "0bfc0cff2857805c2c79d6a502bfb45ea35f4ac00f43d389124fbb359679547f",
+    "runtime_unit": "μs",
+    "selection": "该账号本题官方实测最佳。五项全部通过，达到 307 μs 目标。",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-23-kl-loss/cmwtmshkre5ydoaoig6ppoxbg/source.cu",
+    "structure": "H20 FP32 KL Loss。小输入按 128 线程分块，每线程处理两组 float4。每个张量达到 64 MiB 时改用 256 线程，每线程处理四组 float4。",
+    "submission_id": "cmwtmshkre5ydoaoig6ppoxbg",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwtmshkre5ydoaoig6ppoxbg",
+    "title": "Kullback-Leibler Divergence",
+    "transfer_notes": "迁移到大块连续访存的双输入逐元素核时，可把两组和四组先读后算列为对照，同时固定 CTA 大小、数学表达式与缓存策略。该题早先同时改为八组预读并引入 restrict 的版本用时 329.41 μs。预读深度涉及并发内存请求与寄存器占用，两者在本次均未用性能计数器测量。",
+    "validation": "免费 Run 的 8 元素样例仅覆盖标量路径。全量 Submit 验证五项正确性并给出计时。编辑器全选粘贴后回读全文，与候选比对。归档源码取自相应 Accepted 详情页的 Copy code。",
+    "version": "CUDA 两路 float4 先读后算，紧凑路径两组、流式路径四组"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "related_problem_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-22/problems/hinge-loss",
+    "https://competition.iquestlab.com/contests/practice-2026-11-22/problems/huber-loss"
+  ],
+  "requires_target_validation": true,
+  "source_candidate": "C-e21e2345f987e14a",
+  "source_problem": "practice-2026-11-23-kl-loss",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/kl-loss",
+  "source_sha256": "3578f25fafc6581979f22d852013e387df2042a0214c190998b4ebff9dfb308d",
+  "source_submission": "cmwtmshkre5ydoaoig6ppoxbg",
+  "source_task": "official-best",
+  "source_version": 1,
+  "task_families": [
+    "elementwise",
+    "loss"
+  ]
+}

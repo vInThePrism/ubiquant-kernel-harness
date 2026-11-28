@@ -1,0 +1,88 @@
+{
+  "conditions": {
+    "compiler_version": "UNKNOWN",
+    "gpu_model": "NVIDIA H20",
+    "numerical_tolerance": "UNKNOWN",
+    "shape_constraints": [
+      [
+        128,
+        4096
+      ],
+      [
+        256,
+        8192
+      ],
+      [
+        256,
+        16384
+      ],
+      [
+        512,
+        8192
+      ],
+      [
+        1024,
+        1024
+      ]
+    ],
+    "stride_layout_constraints": "UNKNOWN",
+    "supported_dtypes": [
+      "float32"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "对读取多个向量的归约，用交替运行的按形状初筛选择线程映射和缓存策略，再以完整入口与基线作成对比较。",
+  "id": "lesson-f6e609e0b2ad6cf44062",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "case_count": 5,
+    "correctness": "每个向量差加 eps=1e-6 后求平方范数。独立参考值核对完整输出，覆盖非对齐输入和状态复位。",
+    "file_bytes": 23912,
+    "file_sha256": "99b9aff7c697dc8d31bc6a8ed57cced86dfae8d18db36069aa7e0728c804ef7f",
+    "gpu": "NVIDIA H20",
+    "historical_record_paths": [
+      "shared_knowledge/official_solutions/practice-2026-11-27-triplet-margin/cmwzd2t9k8kp8ujxmhsy1kwwo/history.json",
+      "shared_knowledge/official_solutions/practice-2026-11-27-triplet-margin/cmwzd2t9k8kp8ujxmhsy1kwwo/paired-runs.zip"
+    ],
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "observation": "87.97 → 79.55 → 77.23 → 64.96 → 64.21 µs。每一步的来源和分项耗时见 history.json。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwzd2t9k8kp8ujxmhsy1kwwo"
+      },
+      {
+        "observation": "64 位合并归约阶段官网总耗时减少 12.27 µs。同步调整了 warp 映射和加载策略；单独改动各自的贡献没有拆分。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwzaki4m6qgolsmxjhz4sdlo"
+      },
+      {
+        "evidence_path": "shared_knowledge/official_solutions/practice-2026-11-27-triplet-margin/cmwzd2t9k8kp8ujxmhsy1kwwo/history.json",
+        "observation": "最后一版三个输入条件各胜五轮；两次改写各在三个条件下输掉五轮。以实际编译和计时的源码作为提交候选。"
+      }
+    ],
+    "official_runtime": 64.21,
+    "points": 976.2643,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-27-triplet-margin/cmwzd2t9k8kp8ujxmhsy1kwwo/receipt.json",
+    "receipt_sha256": "c7696397ef8171c8357daa35078a61c271471a575daf51d42e68e5c0d73f4d11",
+    "runtime_unit": "us",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-27-triplet-margin/cmwzd2t9k8kp8ujxmhsy1kwwo/solution.cu",
+    "structure": "相邻半 warp 分别计算正负距离，按形状改变缓存提示和行顺序。256 × 16384 快 0.54 µs，512 × 8192 慢 0.13 µs。",
+    "submission_id": "cmwzd2t9k8kp8ujxmhsy1kwwo",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwzd2t9k8kp8ujxmhsy1kwwo",
+    "title": "Triplet Margin Loss",
+    "version": "2026-11-28"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "observed_gain",
+  "requires_target_validation": true,
+  "source_candidate": "C-652d8c561dfc4e88",
+  "source_problem": "practice-2026-11-27-triplet-margin",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-27/problems/triplet-margin",
+  "source_sha256": "621bdf74f7280f0dc620998eae336ce71af8acfaaf40c204cb71e0cfa0ae8310",
+  "source_submission": "cmwzd2t9k8kp8ujxmhsy1kwwo",
+  "source_task": "website-h20",
+  "source_version": 1,
+  "task_families": [
+    "reduction",
+    "elementwise"
+  ]
+}

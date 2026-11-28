@@ -30,6 +30,7 @@
 | `python -m harness.evolve show ID` | 查看一个保留下来的失败：原样 kernel、父代、diff、评测器原文 |
 | `python -m harness.experience retrieve --problem SLUG` | 经验图检索：当前父代的血缘、试过未保留的分支、分 shape 的条件经验、失败、跨题迁移（驱动每轮已自动附在 prompt 里） |
 | `python -m harness.probe run --contest C --problem SLUG` | （人在本机运行）一次 Run 探测平台编译产物是否含 sm_90a 特性，结果写入 `docs/knowledge/facts.json` |
+| `python -m harness.contract show --problem SLUG` | 题目合同：已核实/未知/矛盾的字段（签名、容差、计分口径等）及其证据；只读，核实字段由人用 `update` 写 |
 | `python -m harness.forge status --problem SLUG` | 里程碑进度：下一行决策、各阶段 Gate、M0 是否冻结（见 docs/FORGE.md） |
 | `harness/runlab/cuda_lab.cu` | Run 实验室模板：一次 Run 在真 H20 上测多个变体（主办方许可待确认，搜索循环不执行） |
 

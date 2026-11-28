@@ -1,0 +1,84 @@
+{
+  "conditions": {
+    "gpu_model": "NVIDIA H20",
+    "measured_cases": [
+      "4096x4096",
+      "6144x4096",
+      "4096x7168",
+      "4096x8192",
+      "8192x8192"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "256 线程块每线程经 L2 读取两个 float4，寄存器内完成计算。为输出前缀设置至多 64 MiB 的 persisting 窗口。",
+  "id": "lesson-087226444e59978d24e5",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "4096x4096",
+      "6144x4096",
+      "4096x7168",
+      "4096x8192",
+      "8192x8192"
+    ],
+    "case_count": 5,
+    "checked_at": "2026-11-23T19:45+08:00",
+    "contest": "2026-11-20",
+    "correctness": "近零过渡、极负饱和和不同 alpha 决定误差，移植前按目标题的容差核查。",
+    "fallback": "未对齐输入及尾部由标量核按其近零分支处理，扩展启动失败时普通启动。",
+    "file_bytes": 3928,
+    "file_sha256": "258698b85cb3b996717b6307f0dc1f1fc0e38e36bfc36f8351a74452f786d85b",
+    "gpu": "H20",
+    "historical_record_paths": [
+      "shared_knowledge/official_solutions/practice-2026-11-20-elu/cmwpmi0gqgric92rsxbyshgrv/history/history.md"
+    ],
+    "implementation": "负数接近零时用二次近似减少相消，其他负数用限制指数范围的 exp2f，保留运行时 alpha。",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "observation": "同源码三次官方成绩中，另一次为 447.74 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwpmiy1ggncd14fhikq35uor"
+      },
+      {
+        "observation": "另一次为 444.30 μs，最高分对应 442.93 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwpmjrl3gt0tvgb4h5xtlobq"
+      },
+      {
+        "observation": "先前自动晋升的多项式版本为 445.79 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwpjteq9g14r35687pntuicc"
+      }
+    ],
+    "official_runtime": 442.93,
+    "points": 865.2964,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-20-elu/cmwpmi0gqgric92rsxbyshgrv/receipt.json",
+    "receipt_sha256": "b1bfbd942c870cf002195c603b2227f05da3b2e1f967d46f499112cd6a1a7be3",
+    "runtime_unit": "μs",
+    "selection": "最高分 Accepted 个人提交",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-20-elu/cmwpmi0gqgric92rsxbyshgrv/source.cu",
+    "structure": "256 线程块每线程经 L2 读取两个 float4，寄存器内完成计算。为输出前缀设置至多 64 MiB 的 persisting 窗口。",
+    "submission_id": "cmwpmi0gqgric92rsxbyshgrv",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwpmi0gqgric92rsxbyshgrv",
+    "title": "ELU",
+    "version": "64 MiB 输出窗口版"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "related_problem_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-21/problems/gelu",
+    "https://competition.iquestlab.com/contests/practice-2026-11-21/problems/hard-sigmoid",
+    "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/leaky-relu"
+  ],
+  "requires_target_validation": true,
+  "source_candidate": "C-658ca0c75a814b75",
+  "source_problem": "practice-2026-11-20-elu",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-20/problems/elu",
+  "source_sha256": "46c8b867c660bc942318089a1952fce2b3ff6c686bb55b15d052e373da8bb1dd",
+  "source_submission": "cmwpmi0gqgric92rsxbyshgrv",
+  "source_task": "cuda",
+  "source_version": 1,
+  "task_families": [
+    "elementwise",
+    "activation"
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "conditions": {
+    "compiler_version": "UNKNOWN",
+    "gpu_model": "NVIDIA H20",
+    "numerical_tolerance": "UNKNOWN",
+    "shape_constraints": [
+      [
+        2048,
+        2048
+      ],
+      [
+        4096,
+        4096
+      ],
+      [
+        6144,
+        6144
+      ],
+      [
+        8192,
+        8192
+      ]
+    ],
+    "stride_layout_constraints": "Contiguous row-major matrices.",
+    "supported_dtypes": [
+      "float32"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "按上三角的有效 K 区间打包主值与补偿分量，依矩阵大小调节缓冲和 WGMMA 指令发射顺序。",
+  "id": "lesson-cfed2f0413a2311bb7c1",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "case_count": 4,
+    "correctness": "每次调用重新打包。用 cuBLAS CUBLAS_COMPUTE_32F_PEDANTIC 验证 abs(y−ref) ≤ 0.001(1+abs(ref))，同时检查非有限值和下三角非零元素。复测包含正态、半正态输入及八种边界尺寸。",
+    "file_bytes": 98478,
+    "file_sha256": "12c37d63328531a7fd1476e3fb4e2bcd8a0e229eb7cca6cf5dc536589b685afc",
+    "gpu": "NVIDIA H20",
+    "h20_replay_path": "shared_knowledge/official_solutions/practice-2026-11-27-upper-trig-matmul/cmwzmzv2xfke0mnnvukrht905/h20-replay.zip",
+    "h20_replay_sha256": "7c5d33fa4519f7dafb5c4387796efcfd27ded0645228a70de17824f73be892ee",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "evidence_path": "docs/competition_harness/IQUEST_2026_11_27.md",
+        "observation": "两组正态输入的四规模中位数之和为 4.550720 和 4.544352 ms。线上 4.58 ms。后续向量预取缩放参数和 CUDA Graph 两次线上分别为 4.60、4.59 ms。"
+      }
+    ],
+    "official_runtime": 4.58,
+    "points": 1171.2081,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-27-upper-trig-matmul/cmwzmzv2xfke0mnnvukrht905/receipt.json",
+    "receipt_sha256": "a2b117641998221daa7a89a3de48efa633309d4440e0677cb2a85f0337c1c18f",
+    "runtime_unit": "ms",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-27-upper-trig-matmul/cmwzmzv2xfke0mnnvukrht905/solution.cu",
+    "structure": "512 个线程打包一块上三角输入。沿 K 每 64 个值，分别为 A 的一行、B 的一列求缩放并保存 FP16 主值与 INT8 补偿。2048 阶双缓冲，中大矩阵提前发射下一块 INT8 WGMMA 并单独处理末块。",
+    "submission_id": "cmwzmzv2xfke0mnnvukrht905",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwzmzv2xfke0mnnvukrht905",
+    "title": "Upper Triangular Matrix Multiplication",
+    "version": "2026-11-28",
+    "workflow_path": "docs/competition_harness/IQUEST_2026_11_27.md"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "requires_target_validation": true,
+  "source_candidate": "C-2df1d8be9407b5f4",
+  "source_problem": "practice-2026-11-27-upper-trig-matmul",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-27/problems/upper-trig-matmul",
+  "source_sha256": "1c4a1dae2a7256a4a8543ac38934b52a8f30720a107ee47866b0d567ecdb81b9",
+  "source_submission": "cmwzmzv2xfke0mnnvukrht905",
+  "source_task": "website-h20",
+  "source_version": 1,
+  "task_families": [
+    "gemm",
+    "sparse"
+  ]
+}

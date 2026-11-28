@@ -1,6 +1,8 @@
 """python -m harness.experience retrieve --problem SLUG [--warm-cap N --cold-cap N --window W]
 python -m harness.experience stats [--problem SLUG]
-python -m harness.experience backfill        # write Case files + Journals from archive/rounds.jsonl"""
+python -m harness.experience backfill        # write Case files + Journals from archive/rounds.jsonl
+python -m harness.experience lessons --problem SLUG   # IQuest 练习赛同名/同家族题的迁移经验
+python -m harness.experience route --problem SLUG     # 按题面信号选算子家族、搜索空间与正确性风险"""
 import argparse
 import json
 from pathlib import Path
@@ -12,13 +14,19 @@ from .graph import Budget, build, retrieve, tokens
 REPO = Path(__file__).resolve().parents[2]
 
 ap = argparse.ArgumentParser(description=__doc__)
-ap.add_argument("cmd", choices=["retrieve", "stats", "backfill"])
+ap.add_argument("cmd", choices=["retrieve", "stats", "backfill", "lessons", "route"])
 ap.add_argument("--problem")
 ap.add_argument("--warm-cap", type=int, default=Budget.warm_cap)
 ap.add_argument("--cold-cap", type=int, default=Budget.cold_cap)
 ap.add_argument("--window", type=int, default=Budget.window)
 a = ap.parse_args()
-if a.cmd == "backfill":
+if a.cmd == "lessons":
+    from .lessons import lessons_text
+    print(lessons_text(a.problem) or "no matching IQuest practice lesson")
+elif a.cmd == "route":
+    from .lessons import route
+    print(json.dumps(route(a.problem), ensure_ascii=False, indent=1))
+elif a.cmd == "backfill":
     if any((root(REPO) / "cases").glob("*/*.json")):
         raise SystemExit("Case files already exist; backfill only seeds an empty store")
     log = REPO / "archive/rounds.jsonl"

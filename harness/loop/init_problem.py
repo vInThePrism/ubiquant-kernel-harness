@@ -217,6 +217,14 @@ def main(argv=None) -> int:
                f"python -m harness.lint --lang {args.lang} {solution}，然后退出。")
         run_limited([c.replace("{prompt}", fix) for c in tpl], REPO, REPO / "logs" / f"seed-{slug}-{args.agent}-fix{attempt}.log",
                     timeout=3600)
+    try:  # ForgeKernel 风格的题目合同：题面/起始代码/problem.toml 推导出 v1，未核实字段列给人看
+        from harness.contract import missing_for_submission, sync, unresolved
+        profile = sync(slug, REPO)
+        print(json.dumps({"contract_version": profile["contract_version"], "unresolved": len(unresolved(profile)),
+                          "missing_for_submission": missing_for_submission(profile)}, ensure_ascii=False),
+              file=sys.stderr)
+    except Exception as exc:
+        print(f"题目合同未生成：{exc}", file=sys.stderr)
     print(f"\n先核对 {d}/notes.md 与 {d}/problem.toml，然后：\n"
           f"python -m harness.loop --problem {slug} --agent {args.agent} --rounds 1 --max-submissions 3",
           file=sys.stderr)

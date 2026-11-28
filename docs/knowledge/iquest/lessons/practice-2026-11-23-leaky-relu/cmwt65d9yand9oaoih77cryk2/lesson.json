@@ -1,0 +1,104 @@
+{
+  "conditions": {
+    "gpu_model": "NVIDIA H20",
+    "measured_cases": [
+      "4096x4096, alpha=0.01",
+      "4096x4096, alpha=0.05",
+      "4096x4096, alpha=0.1",
+      "4096x4096, alpha=0.2",
+      "6144x4096, alpha=0.01",
+      "6144x4096, alpha=0.05",
+      "6144x4096, alpha=0.1",
+      "6144x4096, alpha=0.2"
+    ]
+  },
+  "current_problem_evidence": null,
+  "demonstrated_transfer_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-21/problems/hard-sigmoid"
+  ],
+  "hypothesis": "从 11 月 21 日 Hard Sigmoid spread128 迁移分块访存与启动结构。每块 4096 元素、末 32 MiB 优先、每线程两个 float4、L2 128 B 预取提示和输出前缀 64 MiB 窗口。",
+  "id": "lesson-3d72e575d88d860106e8",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "4096x4096, alpha=0.01",
+      "4096x4096, alpha=0.05",
+      "4096x4096, alpha=0.1",
+      "4096x4096, alpha=0.2",
+      "6144x4096, alpha=0.01",
+      "6144x4096, alpha=0.05",
+      "6144x4096, alpha=0.1",
+      "6144x4096, alpha=0.2"
+    ],
+    "case_count": 8,
+    "checked_at": "2026-11-23T19:45+08:00",
+    "contest": "2026-11-23",
+    "correctness": "16 字节对齐和合法网格是向量路径前提，运行时 alpha 不可固化。缓存提示、遍历次序和调度偏好同时改变，独立贡献需要分项对照。",
+    "fallback": "普通启动可承接扩展启动失败，未对齐和尾部走同公式的标量核。",
+    "file_bytes": 4101,
+    "file_sha256": "db5429b1ee272a1f2851e7a6c0b1166dfadcf73cae198f8c4a1e90d99facf1c5",
+    "gpu": "H20",
+    "historical_record_paths": [
+      "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwt65d9yand9oaoih77cryk2/history/history.json"
+    ],
+    "implementation": "偶数块才申请双 CTA cluster 与 Spread 调度；沿用块内连续访问并把激活函数替换为 Leaky ReLU。",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "observation": "迁移来源为 Hard Sigmoid spread128 的官方实测，五项合计 437.87 μs。该源码当时位于任务目录。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwqwg8kcx3yx14fhbwiiuql6"
+      },
+      {
+        "observation": "本题第 7 次为 510.35 μs，第 8 次为 392.61 μs，八项均通过。减少 117.74 μs，约 23.07%，为组合改动的整题观测差。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt5shqxal29oavhsxaiiwgl"
+      }
+    ],
+    "official_runtime": 392.61,
+    "points": 992.1563,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwt65d9yand9oaoih77cryk2/receipt.json",
+    "receipt_sha256": "fcb8fe6c0e4f9e7fb84ec759b1d0333487a65ee3402e6441c6c5445a3bbba3f7",
+    "runtime_unit": "μs",
+    "selection": "最高分 Accepted 个人提交",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-23-leaky-relu/cmwt65d9yand9oaoih77cryk2/source.cu",
+    "structure": "从 11 月 21 日 Hard Sigmoid spread128 迁移分块访存与启动结构。每块 4096 元素、末 32 MiB 优先、每线程两个 float4、L2 128 B 预取提示和输出前缀 64 MiB 窗口。",
+    "submission_id": "cmwt65d9yand9oaoih77cryk2",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwt65d9yand9oaoih77cryk2",
+    "superseded_by": {
+      "checked_at": "2026-11-23T23:16:40+08:00",
+      "official_runtime": 390.51,
+      "points": 997.4853,
+      "submission_id": "cmwtef8wrchtthm5xp2s8l0ha",
+      "url": "https://competition.iquestlab.com/submissions/cmwtef8wrchtthm5xp2s8l0ha"
+    },
+    "title": "Leaky ReLU",
+    "transfer_lineage": {
+      "baseline_us": 510.35,
+      "decision": "Leaky ReLU 前七次提交逐步调整向量读取、展开和线程数。第七次为 510.35 μs。第八次迁移整套分块遍历、缓存窗口和 cluster 调度，八项均通过。",
+      "result_us": 392.61,
+      "source_submission": "cmwqwg8kcx3yx14fhbwiiuql6",
+      "target_baseline_submission": "cmwt5shqxal29oavhsxaiiwgl",
+      "target_submission": "cmwt65d9yand9oaoih77cryk2"
+    },
+    "version": "本题第 8 次提交"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "related_problem_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-21/problems/hard-sigmoid",
+    "https://competition.iquestlab.com/contests/practice-2026-11-21/problems/gelu",
+    "https://competition.iquestlab.com/contests/practice-2026-11-20/problems/elu"
+  ],
+  "requires_target_validation": true,
+  "source_candidate": "C-7f54b237fecce970",
+  "source_problem": "practice-2026-11-23-leaky-relu",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/leaky-relu",
+  "source_sha256": "3de5422152e9461df74feef11a9e78b08cec09a39241de89571a59257461b184",
+  "source_submission": "cmwt65d9yand9oaoih77cryk2",
+  "source_task": "official-best",
+  "source_version": 1,
+  "task_families": [
+    "elementwise",
+    "activation"
+  ]
+}

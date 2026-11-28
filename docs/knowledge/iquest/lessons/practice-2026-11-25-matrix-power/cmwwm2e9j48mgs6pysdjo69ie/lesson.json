@@ -1,0 +1,100 @@
+{
+  "conditions": {
+    "compiler_version": "nvcc 13.0.2",
+    "gpu_model": "NVIDIA H20",
+    "numerical_tolerance": "UNKNOWN",
+    "shape_constraints": [
+      "512x512 power=2",
+      "512x512 power=4",
+      "512x512 power=8",
+      "1024x1024 power=2",
+      "1024x1024 power=4",
+      "1024x1024 power=8",
+      "2048x2048 power=2",
+      "2048x2048 power=4",
+      "2048x2048 power=8"
+    ],
+    "stride_layout_constraints": "row-major",
+    "supported_dtypes": [
+      "float32"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "沿用快速幂和分块 WGMMA。Hopper 路径把矩阵拆为对角 D 和非对角 E，以一次 BF16 张量乘法计算 E_a E_b，在 FP32 写回阶段加回对角项。",
+  "id": "lesson-f2ac6b2295dbc260018d",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "512x512 power=2",
+      "512x512 power=4",
+      "512x512 power=8",
+      "1024x1024 power=2",
+      "1024x1024 power=4",
+      "1024x1024 power=8",
+      "2048x2048 power=2",
+      "2048x2048 power=4",
+      "2048x2048 power=8"
+    ],
+    "case_count": 9,
+    "contest": "2026-11-25",
+    "correctness": "非对角元素会被舍入到 BF16。官方样例和九个公开规格均通过，舍入误差取决于输入与幂次。",
+    "fallback": "未编译进 sm_90a WGMMA 时，沿用父版本的 BF16 高低位拆分与三次 mma.sync 累加。",
+    "file_bytes": 30462,
+    "file_sha256": "337837900ad06b45c2ad56761f6d9d91a8164b77ba1262b7136cf289c813d725",
+    "gpu": "NVIDIA H20",
+    "historical_record_paths": [
+      "shared_knowledge/official_solutions/practice-2026-11-25-matrix-power/cmwwm2e9j48mgs6pysdjo69ie/history/parent.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-25-matrix-power/cmwwm2e9j48mgs6pysdjo69ie/history/parent_receipt.json",
+      "shared_knowledge/official_solutions/practice-2026-11-25-matrix-power/cmwwm2e9j48mgs6pysdjo69ie/history/parent_to_winner.patch",
+      "shared_knowledge/official_solutions/practice-2026-11-25-matrix-power/cmwwm2e9j48mgs6pysdjo69ie/history/official_ui.json"
+    ],
+    "implementation": "A = D + E。对角矩阵 D 和完整中间结果保存为 FP32，非对角部分 E 的 BF16 张量乘法使用 FP32 累加，对角参与的项在 FP32 写回阶段补齐。",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "observation": "官方 2.98 与 1.23 毫秒是线上 BF16 父、子版本的对照。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwwd6pc326yks6pyzt2c01wt"
+      }
+    ],
+    "official_runtime": 1.23,
+    "points": 1500.0,
+    "provenance": {
+      "direct_parent_file_sha256": "4b415937f1e240ac70752a9137805830f94e9405648c0b77475f63008c9681b9",
+      "direct_parent_submission": "https://competition.iquestlab.com/submissions/cmwwd6pc326yks6pyzt2c01wt",
+      "local_bf16_file": "submission_matrix_power.cu",
+      "local_fp16_fast_path": "整矩阵打包为 FP16，乘法累加为 FP32，非最终乘法的中间矩阵再次量化成 FP16。",
+      "local_fp16_file": "submission_matrix_power_fp16_uncommented.cu",
+      "local_fp16_file_sha256": "5cd5baccc4d3624b4f307bf1f6504d3624973bc0835dae82cd0765d5912c2226",
+      "local_fp16_relationship": "参考过本地 FP16 将三次张量乘法减为一次的思路，并在临时草稿上试写了对角校正。正式版以线上 BF16 父版本为源重新实现。两条实现都保留了快速幂和 WGMMA 流水线。",
+      "measured_comparison": "官方 2.98 与 1.23 毫秒是线上 BF16 父、子版本的对照。",
+      "parent_comparison": "统一 CRLF/LF 后，本地 BF16 文件只比线上父版本多一个末尾换行。",
+      "winning_fast_path": "A = D + E。对角矩阵 D 和完整中间结果保存为 FP32，非对角部分 E 的 BF16 张量乘法使用 FP32 累加，对角参与的项在 FP32 写回阶段补齐。"
+    },
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-25-matrix-power/cmwwm2e9j48mgs6pysdjo69ie/receipt.json",
+    "receipt_sha256": "6564cdbfa5fa0b95deb96ca717c9d4f5dc0f555cae218576ec8b876513ebd935",
+    "runtime_unit": "ms",
+    "selection": "Accepted, 满分 1500，达到总用时 1.8 ms 的目标。",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-25-matrix-power/cmwwm2e9j48mgs6pysdjo69ie/matrix_power.cu",
+    "structure": "沿用快速幂和分块 WGMMA。Hopper 路径把矩阵拆为对角 D 和非对角 E，以一次 BF16 张量乘法计算 E_a E_b，在 FP32 写回阶段加回对角项。",
+    "submission_id": "cmwwm2e9j48mgs6pysdjo69ie",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwwm2e9j48mgs6pysdjo69ie",
+    "title": "Matrix Nth Power",
+    "version": "BF16 diagonal split"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "related_problem_urls": [],
+  "requires_target_validation": true,
+  "source_candidate": "C-e664c8d60d69159a",
+  "source_problem": "practice-2026-11-25-matrix-power",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-25/problems/matrix-power",
+  "source_sha256": "6503ee85c504f01e612b177066e6bc22f168ce185135f8a3c319b4a5825fb5bb",
+  "source_submission": "cmwwm2e9j48mgs6pysdjo69ie",
+  "source_task": "official-best",
+  "source_version": 2,
+  "task_families": [
+    "matmul",
+    "matrix_power"
+  ]
+}

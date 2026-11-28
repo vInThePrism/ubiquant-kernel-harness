@@ -98,6 +98,33 @@ def test_identical_source_is_never_submitted_twice(tmp_path):
     assert out["cached"] and out["status"] == "WRONG_ANSWER" and len(log.read_text().splitlines()) == 1
 
 
+def test_repeat_only_for_accepted_and_bounded(tmp_path):
+    import hashlib
+    log = tmp_path / "r.jsonl"
+    sha = "a" * 16
+    ok = {"cmd": "submit", "contest": "c", "problem": "p", "status": "ACCEPTED", "code_sha256": sha}
+    log.write_text(json.dumps(ok))
+    assert budget.repeat_refusal("c", "p", sha, 2, log) is None
+    log.write_text(json.dumps(ok) + "\n" + json.dumps(ok))
+    assert "上限" in budget.repeat_refusal("c", "p", sha, 2, log)
+    log.write_text(json.dumps({**ok, "status": "WRONG_ANSWER"}))
+    assert "非 ACCEPTED" in budget.repeat_refusal("c", "p", sha, 5, log)
+    # CLI：带 --repeat 但已到上限时仍返回缓存结果、不碰浏览器、不记账
+    src = tmp_path / "s.cu"
+    src.write_text('extern "C" void solution() {}\n')
+    real = hashlib.sha256(src.read_text().encode()).hexdigest()[:16]
+    log.write_text(json.dumps({**ok, "code_sha256": real, "problem": "a", "contest": "practice-x"}))
+    hk = tmp_path / "hooks.toml"
+    hk.write_text("")
+    env = dict(os.environ, AUTOSUBMIT_LIMITS=str(tmp_path / "lim.json"), AUTOSUBMIT_HOOKS=str(hk),
+               IQUEST_LOCK_FILE=str(tmp_path / "lock"))
+    p = subprocess.run([sys.executable, "-m", "autosubmit", "submit", "--contest", "practice-x", "--problem", "a",
+                        "--lang", "cuda", "--file", str(src), "--log", str(log), "--repeat", "1"],
+                       cwd=ROOT, capture_output=True, text=True, env=env)
+    out = json.loads(p.stdout.splitlines()[-1])
+    assert out["cached"] and out["repeat_refused"] and len(log.read_text().splitlines()) == 1
+
+
 def test_two_phase_budget(tmp_path, monkeypatch):
     from autosubmit import orchestrator as orch
     log = tmp_path / "r.jsonl"

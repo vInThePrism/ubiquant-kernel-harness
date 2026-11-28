@@ -9,6 +9,7 @@ token 只花在两类 agent 会话上：
 from __future__ import annotations
 
 import hashlib
+import statistics
 import math
 import os
 import json
@@ -33,7 +34,7 @@ from .digest import case_champions, champions_text, digest as make_digest, load_
 REPO = Path(__file__).resolve().parents[2]
 ROUNDS_LOG = REPO / "archive" / "rounds.jsonl"
 MAX_WINS, MAX_TRAPS = 16, 16
-REPORT_KEYS = {"variants", "predicted_cases", "prescription", "predicted_metrics", "screen_case_index", "target_case", "falsifier", "mechanism", "hypothesis", "change_class", "from_insight", "predicted_total_us",
+REPORT_KEYS = {"target_inputs", "correctness_risk", "variants", "predicted_cases", "prescription", "predicted_metrics", "screen_case_index", "target_case", "falsifier", "mechanism", "hypothesis", "change_class", "from_insight", "predicted_total_us",
                "conclusion_if_win", "conclusion_if_loss", "milestone_decision"}
 
 
@@ -167,6 +168,13 @@ def render_prompt(cfg: ProblemCfg, st: State, plateau_n: int, digest_text: str =
                       + "\n从当前解找到目标 shape 的实际分派，结合编译或 NCU 证据，说明一个可能提速的机制。"
                         "仅当改动限定在一个分派且目标明确时，在报告写 screen_case_index（上面的零基编号）；"
                         "涉及多个分派或证据不足则留空，直接跑全套。没有计数器时把硬件瓶颈写成假设。\n")
+    from harness.experience.lessons import lessons_text, route_text
+    from harness.contract import prompt_block
+    directive += prompt_block(contract_profile(cfg)) + route_text(cfg.slug)
+    if st.no_gain_rounds >= plateau_n:
+        # 停滞时才附练习赛迁移经验（≤1400 字符；没有同名/同家族题时为空）；反思轮每次都附
+        directive += lessons_text(cfg.slug)
+    directive += iteration_guide()
     if getattr(cfg, "gpu_worker", None):
         tpl = REMOTE_TOOLS.sub(lambda _: REMOTE_TOOLS_TEXT, tpl)
         tpl = _re.sub(r"\n局部代码还在生成时.*\Z", "\n", tpl, flags=_re.S)
@@ -613,11 +621,27 @@ def lean_block(cfg: ProblemCfg) -> str:
             "- 当前解文件就是平台上最快的已验证版本，在它上面改；除非要合并逐形状冠军，不要翻 archive/ 里的旧候选。\n\n")
 
 
+def iteration_guide() -> str:
+    """ForgeKernel 竞赛 harness 发给 teacher 与 student 的同一份迭代审查指南（docs/knowledge/iquest/ITERATION_REVIEW.md）。
+    约 1.2k token；HARNESS_ITERATION_GUIDE=0 关闭。末段指向交接包的链接在本仓库不可用，去掉。"""
+    if os.getenv("HARNESS_ITERATION_GUIDE", "1") == "0":
+        return ""
+    try:
+        text = (REPO / "docs/knowledge/iquest/ITERATION_REVIEW.md").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    text = _re.sub(r"\n11 月 27 日的三组实验.*\Z", "\n", text, flags=_re.S)
+    return "\n## 迭代审查指南（选实验、审查测量、决定是否提交）\n" + text.split("\n", 1)[1].strip() + "\n"
+
+
 def render_reflect_prompt(cfg: ProblemCfg, n_rounds: int, digest_text: str, profile_text: str, rounds=()) -> str:
     tpl = (REPO / "harness/loop/reflect_prompt.md").read_text()
     champs = champions_text(case_champions(rounds), Path(cfg.solution).suffix, cfg.slug)
-    return lean_block(cfg) + tpl.format(problem_dir=f"problems/{cfg.slug}", slug=cfg.slug, solution=cfg.solution,
+    from harness.experience.lessons import lessons_text, route_text
+    from harness.contract import prompt_block
+    return (lean_block(cfg) + tpl.format(problem_dir=f"problems/{cfg.slug}", slug=cfg.slug, solution=cfg.solution,
                       digest=digest_text, profile=profile_text, n_rounds=n_rounds, champions=champs)
+            + prompt_block(contract_profile(cfg)) + route_text(cfg.slug) + lessons_text(cfg.slug) + iteration_guide())
 
 
 def update_wins_traps(path: Path, decision: str, report: dict, total_us: float | None) -> None:
@@ -965,14 +989,49 @@ def _json_tail(stdout: str) -> dict | None:
     return None
 
 
-def platform_eval(cfg: ProblemCfg, file: Path, mode: str = "submit") -> dict:
+def contract_profile(cfg, repo: Path | None = None) -> dict | None:
+    """当前题目合同（harness.contract，ForgeKernel 风格）。HARNESS_CONTRACT=0、没有 problem.toml 或出错时
+    返回 None（退回旧行为）。"""
+    if cfg is None or os.getenv("HARNESS_CONTRACT", "1") == "0":
+        return None
+    repo = REPO if repo is None else repo
+    if not (repo / "problems" / cfg.slug / "problem.toml").is_file():
+        return None
+    try:
+        from harness.contract import sync
+        return sync(cfg.slug, repo)
+    except Exception as exc:  # 合同是附加约束：坏了不能让搜索停下
+        print(json.dumps({"contract": "unavailable", "reason": str(exc)[:200]}), file=sys.stderr, flush=True)
+        return None
+
+
+def contract_tag(cfg) -> dict:
+    profile = contract_profile(cfg)
+    return {"contract_version": profile["contract_version"], "scoring_key": profile["scoring_key"]} if profile else {}
+
+
+def platform_eval(cfg: ProblemCfg, file: Path, mode: str = "submit", repeat: int = 0) -> dict:
     # 提交只经稳定层：名额上限、记账、出错熔断都在 autosubmit 里强制执行。
-    cmd = [sys.executable, "-m", "autosubmit", mode, "--contest", cfg.contest, "--problem", cfg.slug,
-           "--lang", cfg.lang, "--file", str(file)]
-    p = subprocess.run(cmd, cwd=REPO, stdout=subprocess.PIPE, text=True)
-    result = _json_tail(p.stdout) or {"status": "DriverError", "reason": f"platform CLI exit {p.returncode}"}
-    if result.get("error"):
-        result["reason"] = result["error"][:600]
+    def call(n):
+        cmd = [sys.executable, "-m", "autosubmit", mode, "--contest", cfg.contest, "--problem", cfg.slug,
+               "--lang", cfg.lang, "--file", str(file), *(("--repeat", str(n)) if n and mode == "submit" else ())]
+        p = subprocess.run(cmd, cwd=REPO, stdout=subprocess.PIPE, text=True)
+        out = _json_tail(p.stdout) or {"status": "DriverError", "reason": f"platform CLI exit {p.returncode}"}
+        if out.get("error"):
+            out["reason"] = out["error"][:600]
+        return out
+
+    result = call(repeat)
+    profile = contract_profile(cfg) if mode == "submit" and result.get("cached") else None
+    if profile is not None:
+        from harness.contract import row_comparable
+        from autosubmit.budget import determined_results
+        if not row_comparable(cfg.slug, result, profile, REPO):
+            # 同源码的旧成绩属于旧计分口径（例如 T_std 变了）：按 ForgeKernel 在新口径下重新测一次
+            sha = hashlib.sha256(file.read_bytes()).hexdigest()[:16]
+            again = call(len(determined_results(cfg.contest, cfg.slug, sha)) + 1)
+            again["rebaselined_from"] = result.get("submission_id")
+            result = again
     return result
 
 
@@ -1167,6 +1226,17 @@ def evaluate(cfg: ProblemCfg, file: Path, mode: str, st: State, margin: float, o
     def measure(backend, source, role):
         if role == "candidate" and not same_candidate():
             return {"status": "DriverError", "reason": "candidate changed after evaluation began"}
+        if (backend == "platform" and role == "candidate" and cfg is not None and st.best_total_us is not None
+                and os.getenv("HARNESS_CONTRACT", "1") != "0"):
+            # ForgeKernel next：提交接口字段未核实/有矛盾时不提交（resolve_contract）；候选须含已核实签名
+            from harness.contract import missing_for_submission, signature_check
+            profile = contract_profile(cfg)
+            if profile is not None:
+                if (missing := missing_for_submission(profile)):
+                    return {"status": "Contract Unresolved",
+                            "reason": "核实这些合同字段后再提交（python -m harness.contract update）：" + ", ".join(missing)}
+                if (why := signature_check(profile, source.read_text(errors="replace"), cfg.lang)):
+                    return {"status": "Contract Error", "reason": why}
         if backend == "platform" and st.submissions_left is not None:
             if st.submissions_left == 0:
                 return {"status": "BudgetExhausted", "reason": "platform submission budget exhausted"}
@@ -1176,7 +1246,10 @@ def evaluate(cfg: ProblemCfg, file: Path, mode: str, st: State, margin: float, o
             progress.set_phase("平台 Submit（占 1 次提交）")
         elif role != "candidate" or not rematch:
             progress.set_phase("A 轨测量（H20）", quiet=True)
-        if backend == "local" and cached_local is not None:
+        if backend == "platform" and role == "repeat":
+            progress.set_phase("官网结果在噪声内 → 同源码复测（占 1 次提交）")
+            result = platform_eval(cfg, source, repeat=2)
+        elif backend == "local" and cached_local is not None:
             result = cached_local.copy()
         elif backend == "local" and role == "candidate" and rematch:
             progress.set_phase("A 轨全套：候选 + 冠军同次重测（H20）")
@@ -1220,9 +1293,113 @@ def evaluate(cfg: ProblemCfg, file: Path, mode: str, st: State, margin: float, o
         progress.set_phase("A 轨更快 → 平台 Run 验证编译（不占提交）")
         return before_platform() if before_platform is not None else None
 
+    promote = None
+    if cfg is not None and incumbent is not None and os.getenv("HARNESS_PROMOTION", "forgekernel") == "forgekernel":
+        def promote(result, repeat):
+            return forgekernel_promotion(cfg, st, incumbent, file, result, repeat)
+    review = None
+    if (conditions := os.getenv("HARNESS_REVIEW_CONDITIONS", "").split()) and mode == "local+platform" \
+            and incumbent is not None and incumbent.is_file():
+        def review():
+            progress.set_phase(f"送官网前成对复测：{' '.join(conditions)}，基线/候选轮流先跑（H20）")
+            return review_confirm(cfg, incumbent, file, conditions)
     return run_evaluation(file, incumbent, mode, st, margin, measure,
                           eval_lock(Path.home() / ".kernel-harness-gpu.lock"), before_platform=check_platform,
-                          targeted=screen if screen_case_index is not None else None)
+                          targeted=screen if screen_case_index is not None else None, review=review,
+                          promote=promote)
+
+
+def forgekernel_promotion(cfg, st, incumbent: Path, candidate: Path, result: dict, repeat) -> dict:
+    """ForgeKernel promote：只有 BETTER 才保留；UNCERTAIN 先同源码复测一次（HARNESS_UNCERTAIN_REPEAT=0 关），
+    复测后仍不确定就 hold（记为 tie，保留旧冠军）；口径不可比也 hold。比较用两版各自同口径全部样本的中位数。"""
+    from harness.contract import compare, official_samples
+    if decide(result, None, 0) == "invalid" or st.best_total_us is None:
+        return result
+    profile = contract_profile(cfg)
+    parent_sha = hashlib.sha256(incumbent.read_bytes()).hexdigest() if incumbent.is_file() else ""
+    same = parent_sha == hashlib.sha256(candidate.read_bytes()).hexdigest()
+    parent = official_samples(cfg.slug, cfg.contest, parent_sha, profile, REPO) if parent_sha else []
+    if not parent:
+        parent = [{"total_us": st.best_total_us, "points": st.best_points}]
+    mine = [{"total_us": result["total_us"], "points": result.get("points"),
+             "submission_id": result.get("submission_id")}]
+    detail = compare(parent, mine, profile, same)
+    if (detail["outcome"] == "UNCERTAIN" and os.getenv("HARNESS_UNCERTAIN_REPEAT", "1") != "0"
+            and (st.submissions_left is None or st.submissions_left > 0)):
+        again = repeat()
+        if (decide(again, None, 0) != "invalid" and again.get("submission_id")
+                and again.get("submission_id") != result.get("submission_id") and not again.get("cached")):
+            mine.append({"total_us": again["total_us"], "points": again.get("points"),
+                         "submission_id": again["submission_id"]})
+            result["submission_ids"] = [s["submission_id"] for s in mine]
+            result["samples_us"] = [s["total_us"] for s in mine]
+            result["total_us"] = statistics.median(result["samples_us"])
+            points = [s["points"] for s in mine if isinstance(s.get("points"), (int, float))]
+            if len(points) == len(mine):
+                result["points"] = statistics.median(points)
+            detail = compare(parent, mine, profile, same)
+            detail["repeated"] = True
+        else:
+            detail["repeat_failed"] = again.get("reason") or again.get("repeat_refused") or again.get("status")
+    result["official_comparison"] = detail
+    outcome = detail["outcome"]
+    result["promotion_decision"] = ("keep" if outcome == "BETTER"
+                                    else "lose" if outcome == "NO_CONFIRMED_GAIN" and detail.get("improvement", 0) < 0
+                                    else "tie")
+    return result
+
+
+def review_eval(cfg: ProblemCfg, file: Path, cache: str) -> dict:
+    """在指定 HARNESS_CACHE 下跑一次完整入口（远程 H20 通过请求 env 传过去，本机通过进程环境）。"""
+    worker = getattr(cfg, "gpu_worker", None)
+    if worker is not None:
+        old = worker.env.get("HARNESS_CACHE")
+        worker.env["HARNESS_CACHE"] = cache
+        try:
+            return local_eval(cfg, file)
+        finally:
+            if old is None:
+                worker.env.pop("HARNESS_CACHE", None)
+            else:
+                worker.env["HARNESS_CACHE"] = old
+    old = os.environ.get("HARNESS_CACHE")
+    os.environ["HARNESS_CACHE"] = cache
+    try:
+        return local_eval(cfg, file)
+    finally:
+        if old is None:
+            os.environ.pop("HARNESS_CACHE", None)
+        else:
+            os.environ["HARNESS_CACHE"] = old
+
+
+def review_confirm(cfg: ProblemCfg, baseline: Path, candidate: Path, conditions: list[str]) -> dict:
+    """ForgeKernel 风格的送测前复测：每个条件、每批各自独立运行，奇偶批交换先后，再按胜轮/MAD/最大回退项给建议。"""
+    from harness.review import paired
+    from harness.review.measure import measure as paired_measure
+    groups = int(os.getenv("HARNESS_REVIEW_GROUPS", "3"))
+    out = REPO / "archive/evidence/review" / f"{cfg.slug}-{time.strftime('%Y%m%d-%H%M%S')}"
+    # 冻结源码：测量期间工作副本可能被改，复测的是这两份字节
+    out.mkdir(parents=True, exist_ok=True)
+    frozen_base, frozen_cand = out / ("baseline" + baseline.suffix), out / ("candidate" + candidate.suffix)
+    shutil.copyfile(baseline, frozen_base)
+    shutil.copyfile(candidate, frozen_cand)
+    try:
+        info = paired_measure(cfg.slug, frozen_base, frozen_cand, conditions=conditions, groups=groups, iters=0,
+                              out_dir=out, runner=lambda _p, f, cache, _i: review_eval(cfg, f, cache))
+        if not info["all_passed"] or not info["cases"]:
+            # 任一条件下编译/正确性失败：和 ForgeKernel 一样直接放弃，不送官网
+            return {"decision": "discard", "reason": "a paired run failed; see checks.log", "evidence": str(out)}
+        log = Path(info["log"]).read_text()
+        report = paired.confirm(Path(info["timings"]).read_bytes(), log, cases=info["cases"], groups=groups,
+                                conditions=conditions)
+        report["source"] = paired.verify_source_hashes(log, paired.sha256_file(frozen_base),
+                                                       paired.sha256_file(frozen_cand))
+        report["notes"] = paired.condition_split(report)
+    except (paired.ReviewError, SystemExit) as exc:
+        return {"decision": "retest", "reason": f"paired review incomplete: {exc}", "evidence": str(out)}
+    report["evidence"] = str(out)
+    return report
 
 
 def lint_file(cfg: ProblemCfg, file=None) -> dict:
@@ -1244,9 +1421,12 @@ def compact_cases(cases):
 
 def reuse_platform_baseline(cfg: ProblemCfg, st: State, sha: str, schedule) -> bool:
     """平台就是最终评测：同一源码在同一比赛已有成绩时不再花提交名额重测。"""
+    from harness.contract import row_comparable
+    profile = contract_profile(cfg)
     prior = [r for r in st.recent if r.get("candidate_sha") == sha and r.get("slug") == cfg.slug
              and r.get("contest") == cfg.contest and r.get("mode") == "platform"
-             and str(r.get("status")).upper() == "ACCEPTED" and r.get("total_us")]
+             and str(r.get("status")).upper() == "ACCEPTED" and r.get("total_us")
+             and row_comparable(cfg.slug, r, profile, REPO)]
     if not prior:
         return False
     row = min(prior, key=lambda r: r["total_us"])
@@ -1269,6 +1449,9 @@ def adopt_best_platform(cfg: ProblemCfg, st: State, sol: Path) -> bool:
     rows = [r for r in st.recent if r.get("slug") == cfg.slug and r.get("contest") == cfg.contest
             and r.get("mode") == "platform" and accepted(r) and isinstance(r.get("total_us"), (int, float))
             and r["total_us"] > 0 and r.get("candidate_sha") and r.get("ts")]
+    from harness.contract import row_comparable
+    profile = contract_profile(cfg)
+    rows = [r for r in rows if row_comparable(cfg.slug, r, profile, REPO)]
     if not rows:
         return False
     best = min(rows, key=lambda r: r["total_us"])
@@ -1285,7 +1468,7 @@ def adopt_best_platform(cfg: ProblemCfg, st: State, sol: Path) -> bool:
     st.n_rounds = sum(r.get("change_class") != "baseline" and not is_infra(r) for r in st.recent)
     st.no_gain_rounds = 0
     st.best_total_us, st.best_points, st.best_local_us = best["total_us"], best.get("points"), None
-    row = {"ts": str(time.time_ns()), "scope": st.scope, "slug": cfg.slug, "contest": cfg.contest, "mode": "platform",
+    row = {"ts": str(time.time_ns()), "scope": st.scope, **contract_tag(cfg), "slug": cfg.slug, "contest": cfg.contest, "mode": "platform",
            "lang": cfg.lang, "candidate_sha": best["candidate_sha"], "change_class": "baseline",
            "hypothesis": f"adopt fastest platform-accepted candidate {best['ts']}", "decision": "keep",
            "status": "ACCEPTED", "backend": "platform", "total_us": best["total_us"], "points": best.get("points"),
@@ -1431,7 +1614,7 @@ def baseline(cfg: ProblemCfg, mode: str, st: State) -> None:
     archive.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(sol, archive / (ts + sol.suffix))
     evidence, feedback = archive_feedback(cfg, sol, ts, st.scope, schedule, observations, mode)
-    row = {"ts": ts, "scope": st.scope, "evidence": str(evidence), "slug": cfg.slug, "contest": cfg.contest, "mode": mode, "lang": cfg.lang, "candidate_sha": sha,
+    row = {"ts": ts, "scope": st.scope, **contract_tag(cfg), "evidence": str(evidence), "slug": cfg.slug, "contest": cfg.contest, "mode": mode, "lang": cfg.lang, "candidate_sha": sha,
            "hypothesis": "measured starting source", "change_class": "baseline",
            "decision": "keep" if st.best_total_us else "invalid",
            **{k: res.get(k) for k in ("status", "backend", "total_us", "local_total_us", "cases", "reason",
@@ -1786,7 +1969,7 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
     else:
         ts, candidate, seed, rc, report = proposal
         parent_sha = hashlib.sha256(seed.read_bytes()).hexdigest()
-    rec: dict[str, Any] = {"ts": ts, "slug": cfg.slug, "agent": agent, "agent_rc": rc, **report}
+    rec: dict[str, Any] = {"ts": ts, "slug": cfg.slug, "agent": agent, "agent_rc": rc, **report, **contract_tag(cfg)}
     progress.set_phase("检查候选（lint / 规则）", quiet=True)
     if report.get("milestone_decision"):
         rec["decision_id"] = report["milestone_decision"]
@@ -1902,9 +2085,10 @@ def one_round(cfg: ProblemCfg, agent: str, st: State, *, margin: float, plateau_
             rec.update({k: res.get(k) for k in ("status", "total_us", "points", "cases", "url", "backend",
                                                 "local_total_us", "submission_id", "submission_ids", "samples_us",
                                                 "screen_decision", "paired_reference_us", "reason",
-                                                "tests_passed", "tests_total") if k in res})
+                                                "tests_passed", "tests_total", "official_comparison",
+                                                "review_confirm", "promotion_decision") if k in res})
             rec["cases"] = compact_cases(rec.get("cases"))
-            rec["decision"] = res.get("screen_decision") or decide(
+            rec["decision"] = res.get("screen_decision") or res.get("promotion_decision") or decide(
                 res, res.get("paired_reference_us", st.best_total_us), 0 if eval_mode == "local+platform" else margin)
             if res.get("status") == "InfraError":
                 rec["decision"] = "infra"   # SSH/GPU 不可达：与候选无关，不计入 agent 的失败

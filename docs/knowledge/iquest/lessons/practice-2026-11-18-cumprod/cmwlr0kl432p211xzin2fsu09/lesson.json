@@ -1,0 +1,82 @@
+{
+  "conditions": {
+    "gpu_model": "NVIDIA H20",
+    "measured_cases": [
+      "N=65536",
+      "N=131072",
+      "N=262144",
+      "N=524288",
+      "N=1048576"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "选择能同时驻留的协作网格。线程用寄存器保留 1 或 2 个 float4 的前缀积，块发布乘积摘要，全网格同步一次后合并前序摘要并写回。",
+  "id": "lesson-6e5b888b29780a03fad0",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "N=65536",
+      "N=131072",
+      "N=262144",
+      "N=524288",
+      "N=1048576"
+    ],
+    "case_count": 5,
+    "checked_at": "2026-11-23T19:45+08:00",
+    "contest": "2026-11-18",
+    "correctness": "未满分块的中性元为 1。保留有符号输入、零值和跨段累乘，浮点乘积的结合顺序会影响误差。共享摘要及其默认流的串行假设限制并发复用。",
+    "fallback": "短输入在单块扫描。协作启动、容量或默认流条件不满足时，用局部前缀、扫描分块锚点、应用进位的多阶段路径。",
+    "file_bytes": 10601,
+    "file_sha256": "42d59b21ed8ffb7aa5bb3ef80e5fd84a3fb2d6f4ef358958367b33af605d2b7c",
+    "gpu": "H20",
+    "historical_record_paths": [
+      "shared_knowledge/official_solutions/practice-2026-11-18-cumprod/cmwlr0kl432p211xzin2fsu09/history/history.json",
+      "shared_knowledge/official_solutions/practice-2026-11-18-cumprod/cmwlr0kl432p211xzin2fsu09/history/paired-retests.md"
+    ],
+    "implementation": "按当前设备的协作启动能力和实际 occupancy 计算窄、宽分块容量，按剩余长度切段并把上一段末值传给下一段。",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "observation": "同源码对照 82.02 μs，个人纪录 79.62 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwmk3578bpvszp2q5te09od5"
+      },
+      {
+        "observation": "提前切换宽分块实测 85.18 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwmk01brbp42zp2qdw66dsi4"
+      },
+      {
+        "observation": "同步后向量化读摘要为 83.38 μs，仍有跨块的重复读取。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwmkegljbsgn11xzysww5n20"
+      }
+    ],
+    "official_runtime": 79.62,
+    "points": 367.1749,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-18-cumprod/cmwlr0kl432p211xzin2fsu09/receipt.json",
+    "receipt_sha256": "75be4560955b0a095658e770ab9ffa6adcf670f75cae73f445a78a47fb842416",
+    "runtime_unit": "μs",
+    "selection": "最高分 Accepted 个人提交",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-18-cumprod/cmwlr0kl432p211xzin2fsu09/source.cu",
+    "structure": "选择能同时驻留的协作网格。线程用寄存器保留 1 或 2 个 float4 的前缀积，块发布乘积摘要，全网格同步一次后合并前序摘要并写回。",
+    "submission_id": "cmwlr0kl432p211xzin2fsu09",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwlr0kl432p211xzin2fsu09",
+    "title": "Cumulative Product",
+    "version": "cumprod_fit256"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "related_problem_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-19/problems/cumsum"
+  ],
+  "requires_target_validation": true,
+  "source_candidate": "C-ec0e5fd28d800173",
+  "source_problem": "practice-2026-11-18-cumprod",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-18/problems/cumprod",
+  "source_sha256": "dd07092af4b20f0b669d0ca1bb324f5ff6848450f61d6fc5bd455122f8af2749",
+  "source_submission": "cmwlr0kl432p211xzin2fsu09",
+  "source_task": "official-best",
+  "source_version": 1,
+  "task_families": [
+    "scan"
+  ]
+}

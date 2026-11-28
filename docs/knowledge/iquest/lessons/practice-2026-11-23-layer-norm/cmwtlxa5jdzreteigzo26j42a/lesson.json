@@ -1,0 +1,240 @@
+{
+  "conditions": {
+    "gpu_model": "NVIDIA H20",
+    "measured_cases": [
+      "B=16, F=64, D1=32, D2=32",
+      "B=32, F=128, D1=64, D2=64",
+      "B=8, F=256, D1=128, D2=128",
+      "B=4, F=512, D1=32, D2=32"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "对齐短行以八个 CTA 的 Hopper cluster 缓存 X。长行让每个 warp 的四个 8-lane 子组处理四行的相同列，合并 gamma、beta 读取。",
+  "id": "lesson-3d2f66e59c0cc1a77dd5",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "B=16, F=64, D1=32, D2=32",
+      "B=32, F=128, D1=64, D2=64",
+      "B=8, F=256, D1=128, D2=128",
+      "B=4, F=512, D1=32, D2=32"
+    ],
+    "benchmark_dispatch_when_launch_succeeds": [
+      {
+        "kernel": "clusterRow<256,8>",
+        "path": "8 个 CTA 组成一个 cluster，每线程最多保留 8 个 float4。",
+        "row_elements": 65536,
+        "shape": [
+          16,
+          64,
+          32,
+          32
+        ]
+      },
+      {
+        "kernel": "sharedAffineStripes<true>",
+        "path": "每个 warp 处理四行，最多五轮尾部 X 留在共享内存。",
+        "row_elements": 524288,
+        "shape": [
+          32,
+          128,
+          64,
+          64
+        ]
+      },
+      {
+        "kernel": "sharedAffineStripes<false>",
+        "path": "每个 warp 处理四行，输出时经 .cg 重读尾部 X。",
+        "row_elements": 4194304,
+        "shape": [
+          8,
+          256,
+          128,
+          128
+        ]
+      },
+      {
+        "kernel": "cachedStripes<true>",
+        "path": "B 为 4，使用每个块只服务一行的条带内核。",
+        "row_elements": 524288,
+        "shape": [
+          4,
+          512,
+          32,
+          32
+        ]
+      }
+    ],
+    "case_count": 4,
+    "cases": [
+      {
+        "case": "B=16, F=64, D1=32, D2=32",
+        "displayed_runtime": "8.38 μs",
+        "gpu_us": 8.38,
+        "shape": [
+          16,
+          64,
+          32,
+          32
+        ]
+      },
+      {
+        "case": "B=32, F=128, D1=64, D2=64",
+        "displayed_runtime": "65.50 μs",
+        "gpu_us": 65.5,
+        "shape": [
+          32,
+          128,
+          64,
+          64
+        ]
+      },
+      {
+        "case": "B=8, F=256, D1=128, D2=128",
+        "displayed_runtime": "137.22 μs",
+        "gpu_us": 137.22,
+        "shape": [
+          8,
+          256,
+          128,
+          128
+        ]
+      },
+      {
+        "case": "B=4, F=512, D1=32, D2=32",
+        "displayed_runtime": "13.76 μs",
+        "gpu_us": 13.76,
+        "shape": [
+          4,
+          512,
+          32,
+          32
+        ]
+      }
+    ],
+    "checked_at": "2026-11-24T02:46:56+08:00",
+    "comparison_84_to_92": {
+      "case_delta_us_new_minus_control": [
+        0.16,
+        -4.87,
+        2.61,
+        0.03
+      ],
+      "control_submission": "cmwtext57clc5ks4knvncuggy",
+      "evidence_scope": "计时来自 NVIDIA H20 的四个官方输入，每个归档版本各一份正式回执。第 84 次到第 92 次实测总时间少 2.07 μs，两份单次计时尚不能估计重复测量的波动或各项改动的独立贡献。",
+      "harness_comparison": "UNCERTAIN",
+      "observed_score_gain": 5.7641,
+      "official_total_delta_us": -2.07,
+      "score_tolerance": 6.2782029999999995,
+      "threshold_source": "one_percent_fallback",
+      "winner_submission": "cmwtlxa5jdzreteigzo26j42a"
+    },
+    "comparison_submission_id": "cmwtext57clc5ks4knvncuggy",
+    "contest": "2026-11-23",
+    "correctness": "X、gamma、beta、Y 均需 16 字节对齐，N 为 4 的倍数且 N≤2^29 才走向量入口。N≤65,536 且 B≤65,535 时尝试 cluster。四行分组的启动器要求 B≤4096，按该设备、该模板实例的真实驻留数限制协作网格至多 1024 块。设备数组 stripePartials 有 4096 个 float2，覆盖补齐后的四行组。无效行以零参与归约，在 grid.sync() 和块内同步后才退出。每行用全部 X，方差钳到非负后加 1e−5。所有使用该工作区的启动均在 cudaStreamLegacy 排序，多流移植须为并发调用隔离工作区或建立等效的执行顺序。",
+    "current_target_us": 225,
+    "earlier_correctness_failures": "早期用每段四分之一的样本估计统计量，以及用自旋实现块间局部同步，曾得到 Wrong Answer。保留完整行统计量和协作网格的发布同步。",
+    "evidence_scope": "计时来自 NVIDIA H20 的四个官方输入，每个归档版本各一份正式回执。第 84 次到第 92 次实测总时间少 2.07 μs，两份单次计时尚不能估计重复测量的波动或各项改动的独立贡献。",
+    "fallback": "B 或 N 为零时直接返回。满足向量条件时，短行 cluster 或四行协作启动未成功，以及 B<8 的长行，继续尝试 cachedStripes。单行条带也有驻留限制。向量条件或协作启动均不能满足时，scalarRow 每行一个 256 线程块处理标量元素。",
+    "file_bytes": 17182,
+    "file_sha256": "0274d6bcd66d04e94c995133a7626a56ccbcba45b813beb862b13147bb35f36c",
+    "goal_margin_us": 0.14,
+    "goal_reached": true,
+    "gpu": "H20",
+    "historical_record_paths": [
+      "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/history/history.md",
+      "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/history/round.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/history/84/source.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/history/84/receipt.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/history/88/source.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/history/88/receipt.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/history/89/source.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/history/89/receipt.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/history/90/source.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/history/90/receipt.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/history/91/source.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/history/91/receipt.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/history/84/official.jpg",
+      "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/history/earlier/layer_norm_h20_submit59.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/history/earlier/layer_norm_h20.cu",
+      "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/history/earlier/layer-norm-submit-60.jpg"
+    ],
+    "history_path": "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/history/history.md",
+    "implementation": "每行按 N=F×D1×D2 聚合。短行 cluster 通过分布式共享内存合并块统计。B≥8 且 N>65,536 时，sharedAffineStripes 使用 512 线程，warp 内四个 8-lane 子组各读取一行的同列 float4。四组重复的 gamma[col]、beta[col] 地址可在同一条 warp 指令内合并。每行的 X 单独做 sum 与 sumsq，CTA 交错从尾部向前读取、从头向后输出。N≤1,048,576 时每块保留尾部至多五轮 X（40 KiB），更长行用 .cg 重读。结果以 st.global.cs.v4.f32 写回。",
+    "language": "CUDA C++",
+    "measurements_path": "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/history/round.json",
+    "observations": [
+      {
+        "comparison_url": "https://competition.iquestlab.com/submissions/cmwtext57clc5ks4knvncuggy",
+        "observation": "第 57 次将 partial 复制到每个输出块，计时 307.25 μs。第 84 次让所有块从独立工作区读取 partial，随后仅块内同步，整题 226.93 μs。两种消除第二道网格屏障的方法具有不同的访存代价。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt41xula65970l1ti5vwma2"
+      },
+      {
+        "comparison_url": "https://competition.iquestlab.com/submissions/cmwt4dez2a9zmks4kvxaywynq",
+        "observation": "第 60 次 274.70 μs，第 69 次 229.92 μs。只有最大组进入新尾部重读分支，同期其余三组也各快约 10 至 11 μs，缓存策略的独立收益仍待测量。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt6k2wwarjgoaoihbh8f25h"
+      },
+      {
+        "observation": "第 69 次把局部统计量写进 Y，覆盖前需要第二次 grid.sync()。分离工作区后，统计发布用一次网格同步，块内读完 moments 即可写输出。第 84 次总耗时 226.93 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtext57clc5ks4knvncuggy"
+      },
+      {
+        "observation": "最大组实测 13.15 ms。1024 特化只填充 reloadActive，capacity 却取自初始为零的 active。B 大于零时 launchCached 提前退出，再由 scalarRow 完成计算。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtlbsk3dvpnks4kartb13s3"
+      },
+      {
+        "observation": "最大组 152.34 μs，第 84 次同组 134.61 μs。本次整题 244.75 μs。块大小影响网格和每线程覆盖范围。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtlhzzedx8hhm5xy0uzu2di"
+      },
+      {
+        "observation": "与第 84 次相比，第二组为 69.97 μs，第三组为 135.47 μs。整题 227.23 μs，仅一次正式计时。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtlop8sdyj3hm5xyamm4ql2"
+      },
+      {
+        "observation": "residentRows 每线程保留 8 个 float4，另有 8 轮放入共享内存，每块动态共享内存 64 KiB。本次只对第二组启用，计时由第 84 次的 70.37 升至 78.24 μs，整题 234.80 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtltk1udzodhm5xsubw99ym"
+      },
+      {
+        "observation": "512 线程协作块按行独立归约。独立工作区保留一次 grid.sync()，按行长选择缓存或重读最多五轮尾部 X。第 84 次到第 92 次，第二组快 4.87 μs，第三组慢 2.61 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtlxa5jdzreteigzo26j42a"
+      }
+    ],
+    "official_measurements_of_this_source": 1,
+    "official_runtime": 224.86,
+    "points": 633.5844,
+    "previous_archived_submission_id": "cmwt6k2wwarjgoaoihbh8f25h",
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/receipt.json",
+    "receipt_sha256": "3a5e85b9394e2436dfd787f34082dd90a78dd83c9ea83f1d16cc5d08513f41b6",
+    "runtime_unit": "μs",
+    "screenshot_path": "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/official.jpg",
+    "selection": "本次复查的六份正式提交与此前已归档的第 69 次中，第 92 次得分最高。",
+    "source_candidate_fingerprint": "7bc0efe432a2c872ed000a864a9ac5931491d7c51829eeab35b940512e4dd5a2",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/source.cu",
+    "structure": "对齐短行以八个 CTA 的 Hopper cluster 缓存 X。长行让每个 warp 的四个 8-lane 子组处理四行的相同列，合并 gamma、beta 读取。",
+    "submission_id": "cmwtlxa5jdzreteigzo26j42a",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwtlxa5jdzreteigzo26j42a",
+    "submitted_at": "2026-11-24T02:36:28.714+08:00",
+    "title": "Layer Normalization",
+    "validation_workflow": "免费 Run 覆盖样例。调试长行分派时可用临时入口让样例直接经过目标 kernel，再用正常入口做一次样例核对。四组分项和总时间取自正式 Submit。比较前对照启动器实际使用的 occupancy、块大小以及回退分支，保留每组时间和官网显示单位。",
+    "version": "全场第 92 次提交"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "related_problem_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-20/problems/frobenius-norm",
+    "https://competition.iquestlab.com/contests/practice-2026-11-18/problems/cosine-similarity"
+  ],
+  "requires_target_validation": true,
+  "source_candidate": "C-0bfcb15d4a04d762",
+  "source_problem": "practice-2026-11-23-layer-norm",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/layer-norm",
+  "source_sha256": "7bc0efe432a2c872ed000a864a9ac5931491d7c51829eeab35b940512e4dd5a2",
+  "source_submission": "cmwtlxa5jdzreteigzo26j42a",
+  "source_task": "official-best",
+  "source_version": 1,
+  "task_families": [
+    "normalization",
+    "reduction"
+  ]
+}

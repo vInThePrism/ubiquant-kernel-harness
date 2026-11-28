@@ -1,0 +1,80 @@
+{
+  "conditions": {
+    "gpu_model": "NVIDIA H20",
+    "measured_cases": [
+      "N=1048576",
+      "N=4194304",
+      "N=16777216",
+      "N=67108864"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "以输出字节数和完整 tile 为条件切换访存路径。小输入用 256 线程普通启动，大输入用 512 线程流式分块，每线程两个 float4。",
+  "id": "lesson-0de40abb57749b92a73d",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "N=1048576",
+      "N=4194304",
+      "N=16777216",
+      "N=67108864"
+    ],
+    "case_count": 4,
+    "checked_at": "2026-11-23T19:45+08:00",
+    "contest": "2026-11-22",
+    "correctness": "判断三个地址的对齐与完整分块。靠近 margin=1 时 FMA 的单次舍入需要按题面容差核对。",
+    "fallback": "大张量分多段启动，扩展启动失败用普通启动，余数及未对齐数据用标量核。",
+    "file_bytes": 4670,
+    "file_sha256": "244cbfc4fbcf792edf7eaf501cab46f828f7732cb868836ece275ec92799982e",
+    "gpu": "H20",
+    "historical_record_paths": [
+      "shared_knowledge/official_solutions/practice-2026-11-22-hinge-loss/cmwryhy481zm1hm5xqjnp5bc1/history/v1a.json",
+      "shared_knowledge/official_solutions/practice-2026-11-22-hinge-loss/cmwryhy481zm1hm5xqjnp5bc1/history/v2.json",
+      "shared_knowledge/official_solutions/practice-2026-11-22-hinge-loss/cmwryhy481zm1hm5xqjnp5bc1/history/v3.json",
+      "shared_knowledge/official_solutions/practice-2026-11-22-hinge-loss/cmwryhy481zm1hm5xqjnp5bc1/history/v5.json",
+      "shared_knowledge/official_solutions/practice-2026-11-22-hinge-loss/cmwryhy481zm1hm5xqjnp5bc1/history/receipt-cmwrydnu71z01teig7ai4vrxw.json",
+      "shared_knowledge/official_solutions/practice-2026-11-22-hinge-loss/cmwryhy481zm1hm5xqjnp5bc1/history/receipt-cmwryhy481zm1hm5xqjnp5bc1.json",
+      "shared_knowledge/official_solutions/practice-2026-11-22-hinge-loss/cmwryhy481zm1hm5xqjnp5bc1/history/receipt-cmwryy0zu235voaoi2u5xvp36.json",
+      "shared_knowledge/official_solutions/practice-2026-11-22-hinge-loss/cmwryhy481zm1hm5xqjnp5bc1/history/receipt-cmws19dkd2javoavhzngsd0tw.json"
+    ],
+    "implementation": "长流先处理末 16 MiB，输出前缀设 64 MiB 窗口，偶数块可用 2-CTA cluster。用 fmaf(-x,y,1) 后截到零。",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "observation": "该题先前通过的官方记录为 347.74 μs，v2 记录为 342.75 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwrydnu71z01teig7ai4vrxw"
+      }
+    ],
+    "official_runtime": 342.75,
+    "points": 870.9738,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-22-hinge-loss/cmwryhy481zm1hm5xqjnp5bc1/receipt.json",
+    "receipt_sha256": "53cd39258f1925c13de2ee22595a1c5cbe8833e9f72a6d47b341cfde01e61a3c",
+    "runtime_unit": "μs",
+    "selection": "最高分 Accepted 个人提交",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-22-hinge-loss/cmwryhy481zm1hm5xqjnp5bc1/source.cu",
+    "structure": "以输出字节数和完整 tile 为条件切换访存路径。小输入用 256 线程普通启动，大输入用 512 线程流式分块，每线程两个 float4。",
+    "submission_id": "cmwryhy481zm1hm5xqjnp5bc1",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwryhy481zm1hm5xqjnp5bc1",
+    "title": "Hinge Loss",
+    "version": "v2"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "observed_gain",
+  "related_problem_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-22/problems/huber-loss",
+    "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/kl-loss"
+  ],
+  "requires_target_validation": true,
+  "source_candidate": "C-5aae9aca8fa144fe",
+  "source_problem": "practice-2026-11-22-hinge-loss",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-22/problems/hinge-loss",
+  "source_sha256": "0df993c8619a4d8591763bff1d24f90bf995496f20ded5ca0a3d19bfefe2da1b",
+  "source_submission": "cmwryhy481zm1hm5xqjnp5bc1",
+  "source_task": "top20",
+  "source_version": 1,
+  "task_families": [
+    "elementwise",
+    "loss"
+  ]
+}

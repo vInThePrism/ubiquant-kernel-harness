@@ -55,3 +55,6 @@ archive/leaderboard/
 archive/rounds*.jsonl
 _to_delete/
 /round_report.md
+
+# 题目合同（含题面摘录，赛事规则不允许传播）
+archive/contracts/

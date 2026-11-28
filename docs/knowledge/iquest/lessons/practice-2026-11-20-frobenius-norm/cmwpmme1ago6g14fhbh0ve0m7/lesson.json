@@ -1,0 +1,79 @@
+{
+  "conditions": {
+    "gpu_model": "NVIDIA H20",
+    "measured_cases": [
+      "shape=(4, 1024, 1024)",
+      "shape=(32, 128, 128)",
+      "shape=(8, 32, 256, 256)",
+      "shape=(4, 16, 32, 128, 128)"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "按对齐、长度和可驻留容量在全驻留与流式方案间分派。全网格计算平方和，协作屏障后各块归并并使用完整缩放系数。",
+  "id": "lesson-3d0c4a61f8cbcce26c20",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "shape=(4, 1024, 1024)",
+      "shape=(32, 128, 128)",
+      "shape=(8, 32, 256, 256)",
+      "shape=(4, 16, 32, 128, 128)"
+    ],
+    "case_count": 4,
+    "checked_at": "2026-11-23T19:45+08:00",
+    "contest": "2026-11-20",
+    "correctness": "普通网格自旋等待存在驻留风险。按实际 kernel occupancy 限制协作网格，尾元素同样计入平方和；零范数的约定须结合目标题面。",
+    "fallback": "使用源码的标量或多阶段路径覆盖驻留失败、尾部或非对齐输入。",
+    "file_bytes": 12320,
+    "file_sha256": "484fa92e8809bab7fb07cf368a27744272d00f973ca04cf54cc3f26b5acd0841",
+    "gpu": "H20",
+    "historical_record_paths": [
+      "shared_knowledge/official_solutions/practice-2026-11-20-frobenius-norm/cmwpmme1ago6g14fhbh0ve0m7/history/history.md",
+      "shared_knowledge/official_solutions/practice-2026-11-20-frobenius-norm/cmwpmme1ago6g14fhbh0ve0m7/history/independent-trials.json"
+    ],
+    "implementation": "流式路径在寄存器和共享内存保留输入前缀，尾部重读，向量写穿。V92 用 cudaLaunchKernelEx 显式传入协作属性。",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "observation": "V57 为 237.98 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwpkqjdmg7dc14fh2yr6h08z"
+      },
+      {
+        "observation": "V71 为 235.98 μs，V92 沿用设备内核和网格，得 235.66 μs；独立库将 0.32 μs 差距列为不确定。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwplj9j7gijq92rs91km5tje"
+      }
+    ],
+    "official_runtime": 235.66,
+    "points": 571.5256,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-20-frobenius-norm/cmwpmme1ago6g14fhbh0ve0m7/receipt.json",
+    "receipt_sha256": "7d2f410de2f1fe4dd48e1b03453d80d928cca3dfb04d5697cddbb9117d38f596",
+    "runtime_unit": "μs",
+    "selection": "最高分 Accepted 个人提交",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-20-frobenius-norm/cmwpmme1ago6g14fhbh0ve0m7/source.cu",
+    "structure": "按对齐、长度和可驻留容量在全驻留与流式方案间分派。全网格计算平方和，协作屏障后各块归并并使用完整缩放系数。",
+    "submission_id": "cmwpmme1ago6g14fhbh0ve0m7",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwpmme1ago6g14fhbh0ve0m7",
+    "title": "Frobenius Normalization",
+    "version": "v92"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "related_problem_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/layer-norm",
+    "https://competition.iquestlab.com/contests/practice-2026-11-18/problems/cosine-similarity",
+    "https://competition.iquestlab.com/contests/practice-2026-11-20/problems/edge-detect"
+  ],
+  "requires_target_validation": true,
+  "source_candidate": "C-5f98774882109abf",
+  "source_problem": "practice-2026-11-20-frobenius-norm",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-20/problems/frobenius-norm",
+  "source_sha256": "e4fd1c9e828a95991ef655060a08c101e47e446a43ebbb867348c421182beda5",
+  "source_submission": "cmwpmme1ago6g14fhbh0ve0m7",
+  "source_task": "official-best",
+  "source_version": 4,
+  "task_families": [
+    "normalization",
+    "reduction"
+  ]
+}

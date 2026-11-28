@@ -107,6 +107,9 @@ def main(argv=None) -> int:
         p.add_argument("--headless", action="store_true", default=DEFAULT_HEADLESS)
         p.add_argument("--timeout", type=float, default=900)
         p.add_argument("--log", type=Path, default=DEFAULT_LOG)
+        if name == "submit":
+            p.add_argument("--repeat", type=int, default=0, metavar="N",
+                           help="同源码复测：该源码已 ACCEPTED 且确定结果少于 N 次时再交一次（默认 0 = 永不重复提交）")
     p_read = sub.add_parser("read", help="读取某个提交详情")
     p_read.add_argument("submission_id")
     p_read.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
@@ -180,10 +183,17 @@ def main(argv=None) -> int:
               "lang": args.lang, "file": str(args.file), "note": args.note,
               "code_sha256": hashlib.sha256(code.encode()).hexdigest()[:16]}
     with eval_lock():  # 名额检查、提交、记账在同一把锁里，多个进程并发也不会超用
-        if args.cmd == "submit" and (prior := budget.prior_result(args.contest, args.problem, record["code_sha256"], args.log)):
+        prior = budget.prior_result(args.contest, args.problem, record["code_sha256"], args.log) \
+            if args.cmd == "submit" else None
+        repeat_why = (budget.repeat_refusal(args.contest, args.problem, record["code_sha256"], args.repeat, args.log)
+                      if prior and args.repeat > 0 else "no repeat requested")
+        if prior and repeat_why:
             # 同一份源码已经正式评测过：直接返回旧结果，不再花名额（2026-11-25 同一错误种子被交了 7 次）
-            print(json.dumps({**prior, "cached": True}, ensure_ascii=False))
+            print(json.dumps({**prior, "cached": True,
+                              **({"repeat_refused": repeat_why} if args.repeat > 0 else {})}, ensure_ascii=False))
             return 0 if prior.get("status") == "ACCEPTED" else 1
+        if prior:
+            record["repeat_of"] = prior.get("submission_id")
         why = budget.refusal(args.contest, args.problem, args.log) if args.cmd == "submit" else None
         if why:
             print(json.dumps({"status": "BUDGET_EXHAUSTED", "reason": why}, ensure_ascii=False))

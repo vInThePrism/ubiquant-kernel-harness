@@ -1,0 +1,139 @@
+{
+  "conditions": {
+    "gpu_model": "NVIDIA H20",
+    "measured_cases": [
+      "N=1048576",
+      "N=4194304",
+      "N=16777216",
+      "N=67108864",
+      "Sparse_targets"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "H20 上按工作集选两种分块。每个张量小于 64 MiB 时用 128 线程、每线程两个 float4。流式路径用 256 线程、每线程四个 float4，按两组分批计算。",
+  "id": "lesson-ab4f82f7af2da55d54c8",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "N=1048576",
+      "N=4194304",
+      "N=16777216",
+      "N=67108864",
+      "Sparse_targets"
+    ],
+    "case_count": 5,
+    "contest": "2026-11-23",
+    "correctness": "两路输入分别截断至 1e-10。用快速 log2 求差，再乘以截断目标与 ln(2) 的乘积。按原始目标是否大于零选择结果。舍入依赖计算顺序，迁移时需用目标题目的精度标准复核。",
+    "fallback": "三指针 16 字节对齐时使用向量分块。尾部及未对齐输入使用标量 grid-stride 核。流式启动不支持窗口时使用普通启动。",
+    "file_bytes": 4529,
+    "file_sha256": "1c22cf3887b87aed3a48f280c8640f5386c7f3ab5943db798910f3a4099a6050",
+    "gpu": "H20",
+    "implementation": "流式路径先处理末端 16 MiB 的分块，以 __ldcg 读取预测、__ldcs 读取目标，并为输出前 64 MiB 设置仅用于本次启动的 L2 访问窗口。两条路径均完整写回结果。",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "observation": "前次最佳 364.94 μs，本次最佳 315.28 μs，差 49.66 μs。两轮时段不同，多个用例的固定开销变化，无法把全部收益归因于某一代码改动。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwsucjz17v3t5k4ssftdhf20"
+      },
+      {
+        "observation": "Triton 固定 1024 元素、4 warp 为 330.38 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt98t08bd7rmcitqtkz9b02"
+      },
+      {
+        "observation": "同轮 Triton 自动选择分块和 warp 数为 317.84 μs，比固定配置低 12.54 μs，67M 从 234.24 降到 224.72 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt9ao43beru5k4sccsk9rei"
+      },
+      {
+        "observation": "Triton 同时改变 L2 加载、对数表达式及配置范围后为 322.66 μs。该对照仅支持整组改动的结论。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt9d71xbg2mks4kwc7686pe"
+      },
+      {
+        "observation": "Triton 反向分块遍历为 318.11 μs，与正向的差距只有 0.27 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt9fe41benwmcitrthlf1w0"
+      },
+      {
+        "observation": "CUDA 合并分批加载为 315.28 μs，67M 为 222.66 μs。各项按官网显示值保留，总时间使用官网汇总。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt9ht6kbgvaoavhvp3lhsl3"
+      },
+      {
+        "observation": "在同一 CUDA 方案上把网格上限设为 1248 个块并跨步遍历后为 336.16 μs，67M 用例为 239.95 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt9jdv3bhdghm5x5jn64iqo"
+      },
+      {
+        "observation": "扩为八组 float4 同时预读并引入 restrict 后为 329.41 μs，1M 和稀疏用例分别为 8.53 和 8.48 μs。寄存器占用未实测。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt9ky8lbh6eteigsys16ucy"
+      },
+      {
+        "case_times_us": {
+          "N=1048576": 6.85,
+          "N=16777216": 61.89,
+          "N=4194304": 18.53,
+          "N=67108864": 225.82,
+          "Sparse_targets": 6.72
+        },
+        "observation": "仅在大输入启用双 CTA spread，五项合计比 315.28 μs 慢 4.53 μs。",
+        "official_total_us": 319.81,
+        "points": 959.3457,
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtfbdluco4lhm5xkxlgqqne"
+      },
+      {
+        "case_times_us": {
+          "N=1048576": 7.07,
+          "N=16777216": 59.17,
+          "N=4194304": 18.83,
+          "N=67108864": 220.93,
+          "Sparse_targets": 6.88
+        },
+        "observation": "使用普通分块调度，组合输入加载提示、输出缓存窗口和后缀优先遍历。比 315.28 μs 快 2.40 μs。",
+        "official_total_us": 312.88,
+        "points": 980.5836,
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtfdo3zcobb5k4spc018d30"
+      },
+      {
+        "case_times_us": {
+          "N=1048576": 6.82,
+          "N=16777216": 58.27,
+          "N=4194304": 17.82,
+          "N=67108864": 218.96,
+          "Sparse_targets": 6.59
+        },
+        "observation": "保留缓存策略，联合调整两种分块和 log2 表达式。比 312.88 μs 快 4.42 μs。各改动的独立贡献尚未测量。",
+        "official_total_us": 308.46,
+        "points": 994.625,
+        "source_url": "https://competition.iquestlab.com/submissions/cmwtffhe1cozrks4kt9h4qxl9"
+      }
+    ],
+    "official_runtime": 308.46,
+    "points": 994.625,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-23-kl-loss/cmwtffhe1cozrks4kt9h4qxl9/receipt.json",
+    "receipt_sha256": "48df0e39b45033ce872fc1dc6ab995b5370dc994be7595fc0edfaf31ffc93a9c",
+    "runtime_unit": "μs",
+    "selection": "官方五项通过，达到 310 μs 目标",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-23-kl-loss/cmwtffhe1cozrks4kt9h4qxl9/source.cu",
+    "structure": "H20 上按工作集选两种分块。每个张量小于 64 MiB 时用 128 线程、每线程两个 float4。流式路径用 256 线程、每线程四个 float4，按两组分批计算。",
+    "submission_id": "cmwtffhe1cozrks4kt9h4qxl9",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwtffhe1cozrks4kt9h4qxl9",
+    "title": "Kullback-Leibler Divergence",
+    "validation": "免费 Run 的 8 元素样例仅覆盖标量路径。全量 Submit 验证五项正确性并给出计时。编辑器全选粘贴后回读全文，与候选比对。归档源码取自相应 Accepted 详情页的 Copy code。",
+    "version": "CUDA 128×2 / 256×4 float4 + log2"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "related_problem_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-22/problems/hinge-loss",
+    "https://competition.iquestlab.com/contests/practice-2026-11-22/problems/huber-loss"
+  ],
+  "requires_target_validation": true,
+  "source_candidate": "C-5ad331efcee1c7dc",
+  "source_problem": "practice-2026-11-23-kl-loss",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/kl-loss",
+  "source_sha256": "bcd5bbf06e58aa09d92e9fa244d0c118fbbd8b0f372424aefe310f6e6a23e863",
+  "source_submission": "cmwtffhe1cozrks4kt9h4qxl9",
+  "source_task": "official-best",
+  "source_version": 1,
+  "task_families": [
+    "elementwise",
+    "loss"
+  ]
+}

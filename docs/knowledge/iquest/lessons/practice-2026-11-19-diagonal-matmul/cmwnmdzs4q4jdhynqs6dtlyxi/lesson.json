@@ -1,0 +1,72 @@
+{
+  "conditions": {
+    "gpu_model": "NVIDIA H20",
+    "measured_cases": [
+      "2048 x 2048x2048",
+      "4096 x 4096x4096",
+      "6144 x 6144x6144",
+      "8192 x 8192x4096"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "把对角乘法化为按行缩放。完整分块阶段将 CTA 行号倒序映射，同一行的块和向量继续正向访问。",
+  "id": "lesson-0f95838f1bc709e3e42f",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "2048 x 2048x2048",
+      "4096 x 4096x4096",
+      "6144 x 6144x6144",
+      "8192 x 8192x4096"
+    ],
+    "case_count": 4,
+    "checked_at": "2026-11-23T19:45+08:00",
+    "contest": "2026-11-19",
+    "correctness": "行系数和输入输出行必须同步倒序映射。核对原始行跨度、16 字节对齐、整行分块与网格上限。",
+    "fallback": "对齐但不足整分块时走通用向量行缩放，否则走标量行缩放。",
+    "file_bytes": 3285,
+    "file_sha256": "f2526eb765b45166db91c5b3120b78ace020aea77b87048476237a413a77f996",
+    "gpu": "H20",
+    "historical_record_paths": [
+      "shared_knowledge/official_solutions/practice-2026-11-19-diagonal-matmul/cmwnmdzs4q4jdhynqs6dtlyxi/history/history.md"
+    ],
+    "implementation": "每 CTA 256 线程，每线程读取两组 float4，读入数值后加载该行的单个对角系数并写回。",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "observation": "V32 为 259.12 μs，进一步把行内分块也倒序的 V33 为 260.34 μs。V32 比历史基线多 0.6065 分，harness 将这一小差距列为不确定。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwnmk8qtq874zp2qvm73rru5"
+      }
+    ],
+    "official_runtime": 259.12,
+    "points": 819.161,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-19-diagonal-matmul/cmwnmdzs4q4jdhynqs6dtlyxi/receipt.json",
+    "receipt_sha256": "99173ba7b60e79a04371bed02fa5f9245cd9f15a8291dfd6709d625f0c920ef0",
+    "runtime_unit": "μs",
+    "selection": "最高分 Accepted 个人提交",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-19-diagonal-matmul/cmwnmdzs4q4jdhynqs6dtlyxi/source.cu",
+    "structure": "把对角乘法化为按行缩放。完整分块阶段将 CTA 行号倒序映射，同一行的块和向量继续正向访问。",
+    "submission_id": "cmwnmdzs4q4jdhynqs6dtlyxi",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwnmdzs4q4jdhynqs6dtlyxi",
+    "title": "Diagonal Matrix Multiplication",
+    "version": "v32"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "related_problem_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-19/problems/ecc-point-negation"
+  ],
+  "requires_target_validation": true,
+  "source_candidate": "C-32b125ab21f44de8",
+  "source_problem": "practice-2026-11-19-diagonal-matmul",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-19/problems/diagonal-matmul",
+  "source_sha256": "8b099d8988afaa60d0e960fa97c5a3b3e804cbe5764d1d02dab4fbc0f653a164",
+  "source_submission": "cmwnmdzs4q4jdhynqs6dtlyxi",
+  "source_task": "plus-two",
+  "source_version": 1,
+  "task_families": [
+    "elementwise",
+    "layout"
+  ]
+}

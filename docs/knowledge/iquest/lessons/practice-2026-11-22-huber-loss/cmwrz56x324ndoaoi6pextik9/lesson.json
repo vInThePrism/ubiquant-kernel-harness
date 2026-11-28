@@ -1,0 +1,84 @@
+{
+  "conditions": {
+    "gpu_model": "NVIDIA H20",
+    "measured_cases": [
+      "N=1048576",
+      "N=4194304",
+      "N=16777216",
+      "N=67108864"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "用 d=|a−b|、c=min(d,1) 计算 c·(d−0.5c)。256 线程，短输入每线程两个 float4，长输入四个，跨过 64 MiB 输出窗口再切换路径。",
+  "id": "lesson-3d3d8c84c5fd18c9f85c",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "N=1048576",
+      "N=4194304",
+      "N=16777216",
+      "N=67108864"
+    ],
+    "case_count": 4,
+    "checked_at": "2026-11-23T19:45+08:00",
+    "contest": "2026-11-22",
+    "correctness": "长流的两输入语义对称，但缓存行为不一定对称。阈值 d=1 两侧连续，移植到可变 delta 须重新推导公式。",
+    "fallback": "按输入与输出的 16 字节对齐分派，余数标量处理；扩展启动失败以同一流式核普通启动。",
+    "file_bytes": 4665,
+    "file_sha256": "c050a1b896988f292dd4d4faa076a63e8649138cdc5a119d372f9421293386ca",
+    "gpu": "H20",
+    "historical_record_paths": [
+      "shared_knowledge/official_solutions/practice-2026-11-22-huber-loss/cmwrz56x324ndoaoi6pextik9/history/v1.json",
+      "shared_knowledge/official_solutions/practice-2026-11-22-huber-loss/cmwrz56x324ndoaoi6pextik9/history/v2.json",
+      "shared_knowledge/official_solutions/practice-2026-11-22-huber-loss/cmwrz56x324ndoaoi6pextik9/history/v3.json",
+      "shared_knowledge/official_solutions/practice-2026-11-22-huber-loss/cmwrz56x324ndoaoi6pextik9/history/v4.json",
+      "shared_knowledge/official_solutions/practice-2026-11-22-huber-loss/cmwrz56x324ndoaoi6pextik9/history/v5.json",
+      "shared_knowledge/official_solutions/practice-2026-11-22-huber-loss/cmwrz56x324ndoaoi6pextik9/history/v6.json",
+      "shared_knowledge/official_solutions/practice-2026-11-22-huber-loss/cmwrz56x324ndoaoi6pextik9/history/v7.json",
+      "shared_knowledge/official_solutions/practice-2026-11-22-huber-loss/cmwrz56x324ndoaoi6pextik9/history/receipt-cmwryb4fm1yrhoaoix4yblwxe.json",
+      "shared_knowledge/official_solutions/practice-2026-11-22-huber-loss/cmwrz56x324ndoaoi6pextik9/history/receipt-cmwryggbh1znoks4k3zgz41ti.json",
+      "shared_knowledge/official_solutions/practice-2026-11-22-huber-loss/cmwrz56x324ndoaoi6pextik9/history/receipt-cmwryjbc520bkoaoixlxmk3pb.json",
+      "shared_knowledge/official_solutions/practice-2026-11-22-huber-loss/cmwrz56x324ndoaoi6pextik9/history/receipt-cmwryw0a222j8teig9lvz4qab.json",
+      "shared_knowledge/official_solutions/practice-2026-11-22-huber-loss/cmwrz56x324ndoaoi6pextik9/history/receipt-cmwrz56x324ndoaoi6pextik9.json"
+    ],
+    "implementation": "长输入区别对待两条输入流，predictions 使用 L2 读取，targets 使用 streaming 读取。旋转末 16 MiB 的块访问顺序，联合输出 L2 窗口。",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "observation": "另一份已通过的官方记录为 344.78 μs，v4 纪录为 344.05 μs。微小差值按整题成绩保留。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwryggbh1znoks4k3zgz41ti"
+      }
+    ],
+    "official_runtime": 344.05,
+    "points": 867.6929,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-22-huber-loss/cmwrz56x324ndoaoi6pextik9/receipt.json",
+    "receipt_sha256": "2882148ffc17e4e0957d7933ca557084525586575097db884fc5ffade4cb9a2d",
+    "runtime_unit": "μs",
+    "selection": "最高分 Accepted 个人提交",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-22-huber-loss/cmwrz56x324ndoaoi6pextik9/source.cu",
+    "structure": "用 d=|a−b|、c=min(d,1) 计算 c·(d−0.5c)。256 线程，短输入每线程两个 float4，长输入四个，跨过 64 MiB 输出窗口再切换路径。",
+    "submission_id": "cmwrz56x324ndoaoi6pextik9",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwrz56x324ndoaoi6pextik9",
+    "title": "Huber Loss",
+    "version": "v4"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "related_problem_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-22/problems/hinge-loss",
+    "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/kl-loss"
+  ],
+  "requires_target_validation": true,
+  "source_candidate": "C-ba63b578433841c9",
+  "source_problem": "practice-2026-11-22-huber-loss",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-22/problems/huber-loss",
+  "source_sha256": "59065679fb1f0db7b410c43b7bc600ea5f855cb1c2220525dbfb79d89be1da6b",
+  "source_submission": "cmwrz56x324ndoaoi6pextik9",
+  "source_task": "top20",
+  "source_version": 1,
+  "task_families": [
+    "elementwise",
+    "loss"
+  ]
+}

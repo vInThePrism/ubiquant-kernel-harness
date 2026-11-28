@@ -1,0 +1,80 @@
+{
+  "conditions": {
+    "gpu_model": "NVIDIA H20",
+    "measured_cases": [
+      "4096x4096",
+      "6144x4096",
+      "4096x7168",
+      "4096x8192",
+      "8192x8192"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "将 tanh 近似中的 0.5·(1+tanh(t)) 改写为 1/(1+exp(−2t))。256 线程块各读两个 float4，使用快速指数和除法。",
+  "id": "lesson-30aa8da1075a9b400fee",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "4096x4096",
+      "6144x4096",
+      "4096x7168",
+      "4096x8192",
+      "8192x8192"
+    ],
+    "case_count": 5,
+    "checked_at": "2026-11-23T19:45+08:00",
+    "contest": "2026-11-21",
+    "correctness": "此指数等式对应题面的 tanh 形式。快速指数和除法仍需满足目标数值容差。",
+    "fallback": "对齐整块走向量核，未对齐与尾部走同数学表达式的标量核，扩展启动失败时普通启动。",
+    "file_bytes": 3006,
+    "file_sha256": "3d65438c0035a89800b63d8d8a45903a876193fb95475827a8205776345b3b54",
+    "gpu": "H20",
+    "historical_record_paths": [
+      "shared_knowledge/official_solutions/practice-2026-11-21-gelu/cmwqv3anwwvku92rsvjqw9hj6/history/history.json"
+    ],
+    "implementation": "输出前缀的 L2 persisting 窗口取整块输出字节数的八分之一，上限 24 MiB。",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "observation": "同一 v6 两次官方计时为 438.26 与 437.81 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwqv1dcxwuvo92rshkjpz2z9"
+      },
+      {
+        "observation": "v7 在五项通过后为 444.21 μs，见历史任务记录。",
+        "source_url": null
+      }
+    ],
+    "official_runtime": 437.81,
+    "points": 875.4157,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-21-gelu/cmwqv3anwwvku92rsvjqw9hj6/receipt.json",
+    "receipt_sha256": "f180428501b5394b785ade4f8cc80965b29acc0839fe17c3aaccadad976bfb7d",
+    "runtime_unit": "μs",
+    "selection": "最高分 Accepted 个人提交",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-21-gelu/cmwqv3anwwvku92rsvjqw9hj6/source.cu",
+    "structure": "将 tanh 近似中的 0.5·(1+tanh(t)) 改写为 1/(1+exp(−2t))。256 线程块各读两个 float4，使用快速指数和除法。",
+    "submission_id": "cmwqv3anwwvku92rsvjqw9hj6",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwqv3anwwvku92rsvjqw9hj6",
+    "title": "GELU",
+    "version": "v6"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "observed_gain",
+  "related_problem_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-20/problems/elu",
+    "https://competition.iquestlab.com/contests/practice-2026-11-21/problems/hard-sigmoid",
+    "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/leaky-relu"
+  ],
+  "requires_target_validation": true,
+  "source_candidate": "C-03303f64fe8b4640",
+  "source_problem": "practice-2026-11-21-gelu",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-21/problems/gelu",
+  "source_sha256": "1442280b84e1c2ade137bf08d6a9157799bcb98607a43157c6fbc8ecbc6b2dd8",
+  "source_submission": "cmwqv3anwwvku92rsvjqw9hj6",
+  "source_task": "cuda",
+  "source_version": 1,
+  "task_families": [
+    "elementwise",
+    "activation"
+  ]
+}

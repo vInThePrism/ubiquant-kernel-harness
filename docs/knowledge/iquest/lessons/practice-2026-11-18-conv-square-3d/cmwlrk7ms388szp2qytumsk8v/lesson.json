@@ -1,0 +1,80 @@
+{
+  "conditions": {
+    "gpu_model": "NVIDIA H20",
+    "measured_cases": [
+      "D=H=W=64, K=3",
+      "D=H=W=32, K=9",
+      "D=H=W=96, K=11",
+      "D=H=W=128, K=5",
+      "D=H=W=256, K=7",
+      "D=H=W=512, K=9"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "大体积且 2 ≤ K ≤ 17 时，以 32³ 实数 FFT 做 overlap-save。每个方向产出 33−K 个有效点，同一次调用的所有块复用卷积核频谱。",
+  "id": "lesson-3b36840fe7e481560ad6",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "D=H=W=64, K=3",
+      "D=H=W=32, K=9",
+      "D=H=W=96, K=11",
+      "D=H=W=128, K=5",
+      "D=H=W=256, K=7",
+      "D=H=W=512, K=9"
+    ],
+    "case_count": 6,
+    "checked_at": "2026-11-23T19:45+08:00",
+    "contest": "2026-11-18",
+    "correctness": "对齐频谱、保留正确的卷积核方向与零填充，并避免 FFT 输出提前覆盖活动频谱。输入输出别名需另行核实。",
+    "fallback": "小体积或计算量很小时直接卷积。K 超出专用范围或设备无法提供所需共享内存时使用通用直接核。",
+    "file_bytes": 18125,
+    "file_sha256": "974c80e9ae933df843839d1c1b9ebacf35125bab843f69ad0642c3ba3eb66be8",
+    "gpu": "H20",
+    "historical_record_paths": [
+      "shared_knowledge/official_solutions/practice-2026-11-18-conv-square-3d/cmwlrk7ms388szp2qytumsk8v/history/history.json"
+    ],
+    "implementation": "v9 成对处理共轭频点，单独处理 DC、Nyquist 和中点。先将频谱临时放在输出前缀，所有依赖频谱的块结束后直接计算并补齐这段输出。",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "observation": "保留工作区的 v6 为 2.64 ms。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwllv2qs1pbihynqrxmeqh9l"
+      },
+      {
+        "observation": "v8 改用流有序频谱分配并去掉前缀重算，实测 2.97 ms。v9 回到前缀复用并配对处理频点后为 2.59 ms，得分达到当场上限。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwlrhgq137z614fhp10gw5d3"
+      }
+    ],
+    "official_runtime": 2.59,
+    "points": 1500,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-18-conv-square-3d/cmwlrk7ms388szp2qytumsk8v/receipt.json",
+    "receipt_sha256": "ce0267ad1f1f84b9dcb53236c37c54938c1b41601f4293c2f8331b1922027372",
+    "runtime_unit": "ms",
+    "selection": "最高分 Accepted 个人提交",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-18-conv-square-3d/cmwlrk7ms388szp2qytumsk8v/source.cu",
+    "structure": "大体积且 2 ≤ K ≤ 17 时，以 32³ 实数 FFT 做 overlap-save。每个方向产出 33−K 个有效点，同一次调用的所有块复用卷积核频谱。",
+    "submission_id": "cmwlrk7ms388szp2qytumsk8v",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwlrk7ms388szp2qytumsk8v",
+    "title": "3D Square Convolution",
+    "version": "v9"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "related_problem_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-20/problems/edge-detect"
+  ],
+  "requires_target_validation": true,
+  "source_candidate": "C-6171d4545f6feaf7",
+  "source_problem": "practice-2026-11-18-conv-square-3d",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-18/problems/conv-square-3d",
+  "source_sha256": "d7d815e03acf4f8913a5feac94e0fea02022703e50afc980123f9be484ee4eb3",
+  "source_submission": "cmwlrk7ms388szp2qytumsk8v",
+  "source_task": "official-best",
+  "source_version": 1,
+  "task_families": [
+    "convolution",
+    "stencil"
+  ]
+}

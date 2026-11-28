@@ -1,0 +1,81 @@
+{
+  "conditions": {
+    "gpu_model": "NVIDIA H20",
+    "measured_cases": [
+      "N=4096, D=4096",
+      "N=8192, D=4096",
+      "N=10240, D=4096",
+      "N=16384, D=4096"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "每个 256 线程块处理两行，一次读两组 float4，寄存器中同时累积点积和两侧平方和，warp 与共享内存完成行内归约。",
+  "id": "lesson-9a185256b9a64b6ed022",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "N=4096, D=4096",
+      "N=8192, D=4096",
+      "N=10240, D=4096",
+      "N=16384, D=4096"
+    ],
+    "case_count": 4,
+    "checked_at": "2026-11-23T19:45+08:00",
+    "contest": "2026-11-18",
+    "correctness": "源码分别将两侧平方和截到至少 1e−16 再取倒平方根。保持分行、符号和各条累加链的顺序。",
+    "fallback": "通用二维网格覆盖部分行，按对齐情况选择向量加标量尾部或整行标量读取。",
+    "file_bytes": 6909,
+    "file_sha256": "9db1aa609ca1a9c3699edf8d31fc9514c75b85532d6dc52dde3b4d3e6e1ade15",
+    "gpu": "H20",
+    "historical_record_paths": [
+      "shared_knowledge/official_solutions/practice-2026-11-18-cosine-similarity/cmwmkgyw0bt1azp2qvi06usqn/history/history.md"
+    ],
+    "implementation": "两条独立累加链交错安排下一对向量加载。两输入地址满足 16 字节对齐、D 是 1024 的倍数且一维网格可表示时，剥离尾部检查。",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "observation": "旧最高 412.22 μs，双向量对齐版为 412.06 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwmgikvdawvvzp2qdwr65ar3"
+      },
+      {
+        "observation": "相同双向量源码复测为 414.42 μs，0.16 μs 纪录差落在同源波动内。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwmknnzibumc11xztwl9ujmi"
+      },
+      {
+        "observation": "四对向量加提前读取为 419.68 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwmkt1l1bvp7hynqta9cfpyk"
+      }
+    ],
+    "official_runtime": 412.06,
+    "points": 854.4546,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-18-cosine-similarity/cmwmkgyw0bt1azp2qvi06usqn/receipt.json",
+    "receipt_sha256": "1f15cd54e47fffd4450d4d9aa66eafb8a27e349e36874c25c83e7b12d9b6dc80",
+    "runtime_unit": "μs",
+    "selection": "最高分 Accepted 个人提交",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-18-cosine-similarity/cmwmkgyw0bt1azp2qvi06usqn/source.cu",
+    "structure": "每个 256 线程块处理两行，一次读两组 float4，寄存器中同时累积点积和两侧平方和，warp 与共享内存完成行内归约。",
+    "submission_id": "cmwmkgyw0bt1azp2qvi06usqn",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwmkgyw0bt1azp2qvi06usqn",
+    "title": "Cosine Similarity",
+    "version": "双向量对齐版"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "related_problem_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/layer-norm",
+    "https://competition.iquestlab.com/contests/practice-2026-11-20/problems/frobenius-norm"
+  ],
+  "requires_target_validation": true,
+  "source_candidate": "C-6d9568cb1b79fe38",
+  "source_problem": "practice-2026-11-18-cosine-similarity",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-18/problems/cosine-similarity",
+  "source_sha256": "2c98bb7025a7571763023e0b4fd06be78508f92eea08cfabc47c172d6ce4b044",
+  "source_submission": "cmwmkgyw0bt1azp2qvi06usqn",
+  "source_task": "official-best",
+  "source_version": 1,
+  "task_families": [
+    "reduction",
+    "normalization"
+  ]
+}

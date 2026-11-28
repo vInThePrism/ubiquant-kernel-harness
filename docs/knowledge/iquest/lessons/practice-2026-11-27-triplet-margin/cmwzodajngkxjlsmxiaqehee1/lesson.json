@@ -1,0 +1,79 @@
+{
+  "conditions": {
+    "compiler_version": "UNKNOWN",
+    "gpu_model": "NVIDIA H20",
+    "numerical_tolerance": "UNKNOWN",
+    "shape_constraints": [
+      [
+        128,
+        4096
+      ],
+      [
+        256,
+        8192
+      ],
+      [
+        256,
+        16384
+      ],
+      [
+        512,
+        8192
+      ],
+      [
+        1024,
+        1024
+      ]
+    ],
+    "stride_layout_constraints": "UNKNOWN",
+    "supported_dtypes": [
+      "float32"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "对三路输入分别选择 L2 保留优先级或流式读取，按行区间与 B、E 调整 warp 分工，再对完整提交入口计时。",
+  "id": "lesson-78da24c21ff0e494dd85",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "case_count": 5,
+    "correctness": "每个分量先做 (anchor−other)+1e−6 再平方。取平方根、加 margin、截到零再作批均值。非对齐和其他形状走通用路径。H20 驱动用 CPU double 做 50 项检查，覆盖输入变化、margin、非对齐及奇数尺寸。",
+    "file_bytes": 27238,
+    "file_sha256": "e239420b938262971cad7ceec0502da891136920a4a3fa8107541d483b8c5201",
+    "gpu": "NVIDIA H20",
+    "h20_replay_path": "shared_knowledge/official_solutions/practice-2026-11-27-triplet-margin/cmwzodajngkxjlsmxiaqehee1/h20-replay.zip",
+    "h20_replay_sha256": "8d7a9d957a8d91bf1c45cd6c1b4dd061f85e3b506a5d383ff13ae01273976534",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "evidence_path": "docs/competition_harness/IQUEST_2026_11_27.md",
+        "observation": "两组冷缓存的五项中位数之和为 79.456 → 72.000、79.392 → 71.840 µs。轮换地址为 69.280 → 71.168 µs。线上从 64.06 到 55.50 µs，五项全过。"
+      }
+    ],
+    "official_runtime": 55.5,
+    "points": 1129.342,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-27-triplet-margin/cmwzodajngkxjlsmxiaqehee1/receipt.json",
+    "receipt_sha256": "e8c2282e97f4a4d555efa399f7829738361e4d740e6b8d8be088f3bb6182fd66",
+    "runtime_unit": "us",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-27-triplet-margin/cmwzodajngkxjlsmxiaqehee1/solution.cu",
+    "structure": "16 字节对齐时用 float4 读入并以 FP32 累加两路平方差。按形状选择每行 4、8 或 16 个 warp，亦可一块处理四行，或让两个半 warp 分别负责正负距离。按输入和行区间选择 evict_last、evict_first 或流式加载，最后合并批均值。",
+    "submission_id": "cmwzodajngkxjlsmxiaqehee1",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwzodajngkxjlsmxiaqehee1",
+    "title": "Triplet Margin Loss",
+    "version": "2026-11-28",
+    "workflow_path": "docs/competition_harness/IQUEST_2026_11_27.md"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "requires_target_validation": true,
+  "source_candidate": "C-eb83e2043434bece",
+  "source_problem": "practice-2026-11-27-triplet-margin",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-27/problems/triplet-margin",
+  "source_sha256": "feba8bf57a822a7e93f818534c99ebf032a5178fe4069a0673bbac0c750eb575",
+  "source_submission": "cmwzodajngkxjlsmxiaqehee1",
+  "source_task": "website-h20",
+  "source_version": 1,
+  "task_families": [
+    "reduction",
+    "elementwise"
+  ]
+}

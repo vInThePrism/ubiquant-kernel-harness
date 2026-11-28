@@ -1,0 +1,77 @@
+{
+  "conditions": {
+    "gpu_model": "NVIDIA H20",
+    "measured_cases": [
+      "N=65536",
+      "N=131072",
+      "N=262144",
+      "N=524288",
+      "N=1048576"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "A13 将两条已有实测路径按分块数合在一次入口。按 1024 元素计算的块数至多 256 时，一个 256 线程块拆成两半，为两个完整分块生成摘要。",
+  "id": "lesson-da5e37e0d0ddda4649d9",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "N=65536",
+      "N=131072",
+      "N=262144",
+      "N=524288",
+      "N=1048576"
+    ],
+    "case_count": 5,
+    "checked_at": "2026-11-23T19:45+08:00",
+    "contest": "2026-11-19",
+    "correctness": "块内以及跨块保持 inclusive 语义，逐段加入前缀，特别检查恰在 256 块切换点、尾块和未对齐指针的输入。",
+    "fallback": "保留源文件的通用分块前缀和与尾部路径。",
+    "file_bytes": 15727,
+    "file_sha256": "6f18bbc878fe4ed813f8236f74f1dec5a2a551fab2520af50b638a9127ee218f",
+    "gpu": "H20",
+    "historical_record_paths": [
+      "shared_knowledge/official_solutions/practice-2026-11-19-cumsum/cmwnocqolr1ana7s3ddsoba92/history/history.md"
+    ],
+    "implementation": "更长的输入每块覆盖 2048 个元素，每线程读两个 float4，减少摘要数量。分派依据运行时长度。",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "observation": "1024 元素分块旧纪录为 76.22 μs，组合分派为 74.78 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwn97ngojo1ua7s35e136pvy"
+      },
+      {
+        "observation": "以回看已完成前缀实现的单次启动版 A12 为 115.18 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwno9lwuqzt2a7s3vo7p060v"
+      }
+    ],
+    "official_runtime": 74.78,
+    "points": 390.8991,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-19-cumsum/cmwnocqolr1ana7s3ddsoba92/receipt.json",
+    "receipt_sha256": "10cff1d2774de5fe58f628e7ae09e976a23bccef92646ed2b9331e36d89eb36a",
+    "runtime_unit": "μs",
+    "selection": "最高分 Accepted 个人提交",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-19-cumsum/cmwnocqolr1ana7s3ddsoba92/source.cu",
+    "structure": "A13 将两条已有实测路径按分块数合在一次入口。按 1024 元素计算的块数至多 256 时，一个 256 线程块拆成两半，为两个完整分块生成摘要。",
+    "submission_id": "cmwnocqolr1ana7s3ddsoba92",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwnocqolr1ana7s3ddsoba92",
+    "title": "Cumulative Sum",
+    "version": "A13"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "observed_gain",
+  "related_problem_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-18/problems/cumprod"
+  ],
+  "requires_target_validation": true,
+  "source_candidate": "C-df6b9ef414fd4cc0",
+  "source_problem": "practice-2026-11-19-cumsum",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-19/problems/cumsum",
+  "source_sha256": "d5ecd2eb305747e419d710537ec6889467fd229e94484a6f49a8e4098ef88899",
+  "source_submission": "cmwnocqolr1ana7s3ddsoba92",
+  "source_task": "plus-one",
+  "source_version": 1,
+  "task_families": [
+    "scan"
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "conditions": {
+    "compiler_version": "nvcc CUDA 13.0.2",
+    "gpu_model": "NVIDIA H20",
+    "numerical_tolerance": "UNKNOWN",
+    "shape_constraints": [
+      "4096x4096",
+      "6144x4096",
+      "4096x7168",
+      "4096x8192",
+      "8192x8192"
+    ],
+    "stride_layout_constraints": "UNKNOWN",
+    "supported_dtypes": [
+      "float32"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "对齐的 FP32 激活按元素总数选择每块线程数、每线程向量数和指数实现，同时检查靠近零的负数。",
+  "id": "lesson-906d73401ed8cbd0b8c8",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "case_count": 5,
+    "correctness": "中小分支限制 exp2 的指数范围，最大规模用 __expf。靠近零的负输入用三次展开计算 exp(x)−1，单独处理非对齐指针及尾部。",
+    "file_bytes": 5191,
+    "file_sha256": "3d143a5574176a41fb42883cfd43387169727d93ae4b528ca4cd3598cc74aaa5",
+    "gpu": "NVIDIA H20",
+    "language": "CUDA C++",
+    "official_runtime": 390.06,
+    "points": 982.5644,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-26-selu/cmwy0iebwf9guk34i13rnm2mo/receipt.json",
+    "receipt_sha256": "8ab78e8be56527920458d690cf0d0d0b6b0accb0e27dc8f5cbd0fd7deaa05893",
+    "runtime_unit": "us",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-26-selu/cmwy0iebwf9guk34i13rnm2mo/solution.cu",
+    "structure": "常规分块用 128 线程，每线程两个 float4。6144×4096、4096×7168 和 8192² 用 256 线程，最大规模每线程四个 float4。先覆盖末 16 或 32 MiB，使用 __ldcg 读和 __stcs 写。",
+    "submission_id": "cmwy0iebwf9guk34i13rnm2mo",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwy0iebwf9guk34i13rnm2mo",
+    "title": "SELU",
+    "version": "2026-11-27"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "requires_target_validation": true,
+  "source_candidate": "C-57dbaa2f3c0555a7",
+  "source_problem": "practice-2026-11-26-selu",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-26/problems/selu",
+  "source_sha256": "0937c3b85840d0b074eae101f8a80708d250bd5cd5ce58f1e99c314dceef9995",
+  "source_submission": "cmwy0iebwf9guk34i13rnm2mo",
+  "source_task": "first-h20-comparison",
+  "source_version": 1,
+  "task_families": [
+    "elementwise",
+    "activation"
+  ]
+}

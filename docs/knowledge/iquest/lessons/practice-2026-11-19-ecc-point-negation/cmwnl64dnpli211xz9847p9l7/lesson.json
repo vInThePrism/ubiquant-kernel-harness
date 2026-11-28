@@ -1,0 +1,76 @@
+{
+  "conditions": {
+    "gpu_model": "NVIDIA H20",
+    "measured_cases": [
+      "N = 262,144",
+      "N = 524,288",
+      "N = 1,048,576",
+      "N = 2,097,152"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "128 线程 CTA 每线程处理 3 个点。分别流式读取两个 64 位坐标数组，在寄存器内组成 ulonglong2 后连续写交错输出。",
+  "id": "lesson-cbf1f8c46126fb098425",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "N = 262,144",
+      "N = 524,288",
+      "N = 1,048,576",
+      "N = 2,097,152"
+    ],
+    "case_count": 4,
+    "checked_at": "2026-11-23T19:45+08:00",
+    "contest": "2026-11-19",
+    "correctness": "该等价关系需要已约化坐标和指定模数，y=0 单独保零。V30 在 UINT32_MAX 附近尾块的无符号索引可能回绕；迁移时应先判断块内偏移再组成索引。",
+    "fallback": "尾块与标量路径显式算 p−y；未达到向量输出对齐条件或索引超出 32 位走 size_t 路径。",
+    "file_bytes": 2659,
+    "file_sha256": "06ba061d4235473d1926d0ae11cd15c5597c6b6521c1ae6d1e3c63b3e8b359b3",
+    "gpu": "H20",
+    "historical_record_paths": [
+      "shared_knowledge/official_solutions/practice-2026-11-19-ecc-point-negation/cmwnl64dnpli211xz9847p9l7/history/history.md"
+    ],
+    "implementation": "完整块对非零 y 使用 61 位掩码异或；对于题目中的梅森素数 p=2^61−1，这等于 p−y。",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "observation": "每线程 4 点的掩码版 V28 为 90.14 μs，V30 三点版为 88.21 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwnl25etpk1114fhqgw1krhg"
+      },
+      {
+        "observation": "V31 先比较尾块相对位置以避免 32 位回绕，4/4 通过，90.14 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwnl8uu6pmsl14fhh9vrgd2i"
+      }
+    ],
+    "official_runtime": 88.21,
+    "points": 505.351,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-19-ecc-point-negation/cmwnl64dnpli211xz9847p9l7/receipt.json",
+    "receipt_sha256": "6c9e10e1e6da78305cc3211bf0bed541bc6269fa381c4eb21c736cd909ebbe08",
+    "runtime_unit": "μs",
+    "selection": "最高分 Accepted 个人提交",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-19-ecc-point-negation/cmwnl64dnpli211xz9847p9l7/source.cu",
+    "structure": "128 线程 CTA 每线程处理 3 个点。分别流式读取两个 64 位坐标数组，在寄存器内组成 ulonglong2 后连续写交错输出。",
+    "submission_id": "cmwnl64dnpli211xz9847p9l7",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwnl64dnpli211xz9847p9l7",
+    "title": "ECC Point Negation (Batched)",
+    "version": "v30"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "observed_gain",
+  "related_problem_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-19/problems/diagonal-matmul"
+  ],
+  "requires_target_validation": true,
+  "source_candidate": "C-8e94eaf5829246d6",
+  "source_problem": "practice-2026-11-19-ecc-point-negation",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-19/problems/ecc-point-negation",
+  "source_sha256": "575709eb0d3e0f77eb6cb5a1a70ed33b2a24993fde5932e3b4964730e846234e",
+  "source_submission": "cmwnl64dnpli211xz9847p9l7",
+  "source_task": "plus-one",
+  "source_version": 1,
+  "task_families": [
+    "elementwise",
+    "layout"
+  ]
+}

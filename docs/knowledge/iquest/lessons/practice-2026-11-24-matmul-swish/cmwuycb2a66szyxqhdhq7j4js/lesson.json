@@ -1,0 +1,53 @@
+{
+  "conditions": {
+    "compiler_version": "UNKNOWN",
+    "gpu_model": "NVIDIA H20",
+    "numerical_tolerance": "UNKNOWN",
+    "shape_constraints": [
+      "B=128, In=1024, Out=512, Scale=2.0",
+      "B=256, In=2048, Out=1024, Scale=1.5",
+      "B=64, In=512, Out=256, Scale=0.5",
+      "B=512, In=4096, Out=2048, Scale=3.0",
+      "B=32, In=256, Out=128, Scale=1.0"
+    ],
+    "stride_layout_constraints": "row-major matrices",
+    "supported_dtypes": "float32 matrices and bias"
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "将 FP32 输入拆成 FP16 主值与放大后的残差，配合按输出列排布的 tile，比较吞吐和逐元素误差。",
+  "id": "lesson-64fa508c5b8f3e122840",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "case_count": 5,
+    "correctness": "按实际 B、In、Out 屏蔽尾块。单个 K 分片融合 bias、Swish 和运行时 scale。多个 K 分片先清零输出，原子累加完成后仅执行一次激活与缩放。",
+    "file_bytes": 4647,
+    "file_sha256": "a6271da71371638c31e72b4bc0753b87f79570d7df673a091f3469b9180969a9",
+    "gpu": "NVIDIA H20",
+    "language": "Triton",
+    "official_runtime": 283.63,
+    "points": 734.5398,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-24-matmul-swish/cmwuycb2a66szyxqhdhq7j4js/receipt.json",
+    "receipt_sha256": "01330ebcce9fc8c643d821c7a4fb6548109d0d38365e7c7b708b54756fcba36b",
+    "runtime_unit": "us",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-24-matmul-swish/cmwuycb2a66szyxqhdhq7j4js/solution.py",
+    "structure": "两路残差放大 32 倍。三次 Tensor Core 乘加在同一 FP32 累加器内计算主乘积与两项交叉补偿，再除以 32。相邻程序块遍历输出列，复用同一输入行块。",
+    "submission_id": "cmwuycb2a66szyxqhdhq7j4js",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwuycb2a66szyxqhdhq7j4js",
+    "title": "Matrix Multiplication with Swish Activation",
+    "version": "2026-11-25"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "requires_target_validation": true,
+  "source_candidate": "C-b419189eac255f1e",
+  "source_problem": "practice-2026-11-24-matmul-swish",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-24/problems/matmul-swish",
+  "source_sha256": "546bd927b2ce63d4bc4ae4325362e5b7e35dce7b52464a0eca1feb3c2b4cad3c",
+  "source_submission": "cmwuycb2a66szyxqhdhq7j4js",
+  "source_task": "optimize",
+  "source_version": 1,
+  "task_families": [
+    "gemm",
+    "epilogue"
+  ]
+}

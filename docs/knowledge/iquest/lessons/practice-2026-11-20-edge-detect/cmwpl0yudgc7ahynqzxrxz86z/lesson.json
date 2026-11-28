@@ -1,0 +1,77 @@
+{
+  "conditions": {
+    "gpu_model": "NVIDIA H20",
+    "measured_cases": [
+      "1024x768",
+      "1920x1080",
+      "2048x2048",
+      "2560x1440",
+      "4096x4096"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "第一阶段计算平方梯度峰值，第二阶段重算局部梯度，开方并按全图峰值缩放后写出。将峰值摘要分散到 32 项，交替使用两组摘要缓冲。",
+  "id": "lesson-6643fae7ae7f29947843",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "1024x768",
+      "1920x1080",
+      "2048x2048",
+      "2560x1440",
+      "4096x4096"
+    ],
+    "case_count": 5,
+    "checked_at": "2026-11-23T19:45+08:00",
+    "contest": "2026-11-20",
+    "correctness": "读取当前调用的完整峰值后才能缩放；零峰值和边缘必须输出零。缓冲复用依赖启动与清零次序。",
+    "fallback": "窄于三像素的维度直接清零。向量对齐或尺寸条件不满足时走标量梯度与单独的归一化，扩展启动失败时普通启动。",
+    "file_bytes": 11276,
+    "file_sha256": "d6c338d408104aaf395b1f2267855bdd1dec640be4b2d48fc4f98dfc7ee225e8",
+    "gpu": "H20",
+    "historical_record_paths": [
+      "shared_knowledge/official_solutions/practice-2026-11-20-edge-detect/cmwpl0yudgc7ahynqzxrxz86z/history/history.json",
+      "shared_knowledge/official_solutions/practice-2026-11-20-edge-detect/cmwpl0yudgc7ahynqzxrxz86z/history/independent-trials.json"
+    ],
+    "implementation": "完整向量路径按实际网格大小分派。小网格用每 warp 四行提取峰值，中等网格改为两行，大图保持一次处理两块的路径。",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "observation": "V50 为 171.41 μs，V51 按网格选择峰值阶段行数后，五图合计 169.23 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwpkyppbg99e14fhx347fhvd"
+      }
+    ],
+    "official_runtime": 169.23,
+    "points": 486.486,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-20-edge-detect/cmwpl0yudgc7ahynqzxrxz86z/receipt.json",
+    "receipt_sha256": "8d1c51e4247ebc4fd38349a89b688a615965c85ffa4c3bc33dd2e72132ab38c0",
+    "runtime_unit": "μs",
+    "selection": "最高分 Accepted 个人提交",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-20-edge-detect/cmwpl0yudgc7ahynqzxrxz86z/source.cu",
+    "structure": "第一阶段计算平方梯度峰值，第二阶段重算局部梯度，开方并按全图峰值缩放后写出。将峰值摘要分散到 32 项，交替使用两组摘要缓冲。",
+    "submission_id": "cmwpl0yudgc7ahynqzxrxz86z",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwpl0yudgc7ahynqzxrxz86z",
+    "title": "Edge Detection",
+    "version": "v51"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "related_problem_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-18/problems/conv-square-3d",
+    "https://competition.iquestlab.com/contests/practice-2026-11-20/problems/frobenius-norm"
+  ],
+  "requires_target_validation": true,
+  "source_candidate": "C-d4d54ae632c84aec",
+  "source_problem": "practice-2026-11-20-edge-detect",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-20/problems/edge-detect",
+  "source_sha256": "16da0056acb24a8bd08e039deca76673f4d6603c5b389da19a3d2c4eb893b2d2",
+  "source_submission": "cmwpl0yudgc7ahynqzxrxz86z",
+  "source_task": "official-best",
+  "source_version": 1,
+  "task_families": [
+    "stencil",
+    "reduction",
+    "normalization"
+  ]
+}

@@ -1,0 +1,84 @@
+{
+  "conditions": {
+    "gpu_model": "NVIDIA H20",
+    "measured_cases": [
+      "N=1048576",
+      "N=4194304",
+      "N=16777216",
+      "N=67108864",
+      "Sparse_targets"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "拆出无尾部判断的完整 float4 核，把 CTA 从 256 线程改为 128 线程，完整分块含 512 元素。两条输入和输出各作一次向量访存。",
+  "id": "lesson-e5cdea30cacb166dd75b",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "N=1048576",
+      "N=4194304",
+      "N=16777216",
+      "N=67108864",
+      "Sparse_targets"
+    ],
+    "case_count": 5,
+    "checked_at": "2026-11-23T19:45+08:00",
+    "contest": "2026-11-23",
+    "correctness": "零目标先返回零。极小正数、夹值语义和快速对数精度需在目标题面与参考实现上复核。",
+    "fallback": "三指针 16 字节对齐但最后一块不完整时走有边界检查的向量核，其余走标量核。",
+    "file_bytes": 3909,
+    "file_sha256": "4ded6306fc13dbc4152241ada8ba8b8d0a2c46a10b33aac9be5524e45f4e0907",
+    "gpu": "H20",
+    "historical_record_paths": [
+      "shared_knowledge/official_solutions/practice-2026-11-23-kl-loss/cmwsucjz17v3t5k4ssftdhf20/history/history.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-kl-loss/cmwsucjz17v3t5k4ssftdhf20/history/kl-loss-v1.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-kl-loss/cmwsucjz17v3t5k4ssftdhf20/history/kl-loss-v2.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-kl-loss/cmwsucjz17v3t5k4ssftdhf20/history/kl-loss-v3.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-kl-loss/cmwsucjz17v3t5k4ssftdhf20/history/kl-loss-v4.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-kl-loss/cmwsucjz17v3t5k4ssftdhf20/history/kl-loss-v5.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-kl-loss/cmwsucjz17v3t5k4ssftdhf20/history/kl-loss-v6.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-kl-loss/cmwsucjz17v3t5k4ssftdhf20/history/kl-loss-v7.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-kl-loss/cmwsucjz17v3t5k4ssftdhf20/history/kl-loss-v8.json",
+      "shared_knowledge/official_solutions/practice-2026-11-23-kl-loss/cmwsucjz17v3t5k4ssftdhf20/history/kl-loss-v9.json"
+    ],
+    "implementation": "正目标的对数操作数截到至少 1e−10，使用快速对数；源码对正目标采用截断后的 target 作前因子。保留稀疏目标上的零值分支。",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "observation": "v8 引入对齐、整分块特化，域内见历史设计记录。v9 沿用算术和回退，128 线程版五项合计 364.94 μs，其中稀疏目标为 17.44 μs。",
+        "source_url": null
+      }
+    ],
+    "official_runtime": 364.94,
+    "points": 840.6906,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-23-kl-loss/cmwsucjz17v3t5k4ssftdhf20/receipt.json",
+    "receipt_sha256": "92da0ef61dd942f67322f8b38f55af98a08442561bf404cb89298aa47978bb74",
+    "runtime_unit": "μs",
+    "selection": "最高分 Accepted 个人提交",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-23-kl-loss/cmwsucjz17v3t5k4ssftdhf20/source.cu",
+    "structure": "拆出无尾部判断的完整 float4 核，把 CTA 从 256 线程改为 128 线程，完整分块含 512 元素。两条输入和输出各作一次向量访存。",
+    "submission_id": "cmwsucjz17v3t5k4ssftdhf20",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwsucjz17v3t5k4ssftdhf20",
+    "title": "Kullback-Leibler Divergence",
+    "version": "v9"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "related_problem_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-22/problems/hinge-loss",
+    "https://competition.iquestlab.com/contests/practice-2026-11-22/problems/huber-loss"
+  ],
+  "requires_target_validation": true,
+  "source_candidate": "C-33e0532fce85b48e",
+  "source_problem": "practice-2026-11-23-kl-loss",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/kl-loss",
+  "source_sha256": "fac3be1d56191e691b5ca242b4b80f6e63cb08bd84d7419db5399f30a9111ed8",
+  "source_submission": "cmwsucjz17v3t5k4ssftdhf20",
+  "source_task": "official-best",
+  "source_version": 1,
+  "task_families": [
+    "elementwise",
+    "loss"
+  ]
+}

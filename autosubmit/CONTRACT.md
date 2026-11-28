@@ -26,6 +26,9 @@
 
 ## 数据格式（两层共享，只增不改）
 - `problems/<slug>/problem.toml`：`contest`、`lang`、`solution`、`base`，可选 `t_std_ms`。
+- `submit --repeat N`（2026-11-28 增）：同源码复测。只在该源码已有的确定结果全是 ACCEPTED 且少于 N 次时再交一次，
+  记账行多一个 `repeat_of`（上一次的 submission_id）；仍受名额硬上限约束。不带 `--repeat` 时行为不变：同源码永不重复提交。
+  对应 ForgeKernel 竞赛 harness 的 `candidate repeat`（官网结果在噪声内时，同一份字节再测一次）。
 - `archive/platform_results.jsonl` 每行：`ts, cmd(submit|run), contest, problem, lang, file, note, code_sha256, status, total_us, points, cases[{name,runtime_us}], submission_id, url, error/reason`。
 - `submit` 的 stdout 最后一行是同一条 JSON；`status` ∈ `ACCEPTED | WRONG_ANSWER | COMPILE_ERROR | RUNTIME_ERROR | TIME_LIMIT_EXCEEDED | MEMORY_LIMIT_EXCEEDED | ERROR | HARNESS_ERROR | LINT_ERROR | BUDGET_EXHAUSTED | CANCELLED`。
 

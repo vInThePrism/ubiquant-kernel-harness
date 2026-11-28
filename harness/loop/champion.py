@@ -29,8 +29,12 @@ def official_champion(repo, cfg, solution):
             source = repo / row["file"] if row.get("file") else solution
             rows.append((row, row["source_sha"], source))
 
+    from harness.loop.driver import contract_profile
+    from harness.contract import row_comparable
+    profile = contract_profile(cfg, Path(repo))
+    # 计分口径（T_std、计分公式）变了的旧成绩不可比，不能当冠军（ForgeKernel INCOMPARABLE）
     rows = [(row, sha, source) for row, sha, source in rows if decide(row, None, 0) == "keep"
-            and isinstance(sha, str) and len(sha) in (16, 64)]
+            and isinstance(sha, str) and len(sha) in (16, 64) and row_comparable(cfg.slug, row, profile, repo)]
     if not rows:
         return None
     best_time = min(row["total_us"] for row, _, _ in rows)

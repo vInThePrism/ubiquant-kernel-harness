@@ -1,0 +1,86 @@
+{
+  "conditions": {
+    "gpu_model": "NVIDIA H20",
+    "measured_cases": [
+      "B=16, F=64, D1=32, D2=32",
+      "B=32, F=128, D1=64, D2=64",
+      "B=8, F=256, D1=128, D2=128",
+      "B=4, F=512, D1=32, D2=32"
+    ]
+  },
+  "current_problem_evidence": null,
+  "hypothesis": "短行（≤65536 元素）用 8-CTA cluster 将 X 保存在寄存器。长行多 CTA 交错，反向统计、正向写出，按实际驻留数限制协作网格。",
+  "id": "lesson-2a5102d6b641233ada00",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "B=16, F=64, D1=32, D2=32",
+      "B=32, F=128, D1=64, D2=64",
+      "B=8, F=256, D1=128, D2=128",
+      "B=4, F=512, D1=32, D2=32"
+    ],
+    "case_count": 4,
+    "checked_at": "2026-11-23T19:45+08:00",
+    "contest": "2026-11-23",
+    "correctness": "每行须读完全部 X，确保覆盖 Y 临时统计区前所有块已读完，方差取非负后加 epsilon，按元素读 gamma、beta。",
+    "fallback": "核对所有指针对齐、行长和实际 occupancy。专用启动不可用或尺寸不合适时每块用标量实现处理一行。",
+    "file_bytes": 11425,
+    "file_sha256": "df17830440d9e5fcd7037d284bf0d2db83a920d6256cfacec35622142c0a4362",
+    "gpu": "H20",
+    "historical_record_paths": [
+      "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwt6k2wwarjgoaoihbh8f25h/history/history.md"
+    ],
+    "implementation": "超过 1048576 元素的行重读尾部五轮 X，省去每块 40 KiB 共享内存。较短的长行保留尾部缓存。两次全网格同步分别保护统计量发布和覆盖暂存区。",
+    "language": "CUDA C++",
+    "observations": [
+      {
+        "observation": "第 60 次为 274.70 μs，第 69 次为 229.92 μs。仅最大组进入新重读路径，其余三组也各快约 10–11 μs，44.78 μs 无法单独归于缓存改动。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt4dez2a9zmks4kvxaywynq"
+      },
+      {
+        "observation": "第 57 次通过复制统计量省一道屏障，总时间升至 307.25 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt41xula65970l1ti5vwma2"
+      }
+    ],
+    "official_runtime": 229.92,
+    "points": 619.6463,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwt6k2wwarjgoaoihbh8f25h/receipt.json",
+    "receipt_sha256": "da906f49af85b2eafa3699946ec621a6ca559895e0b5f87e290563c77ea54aba",
+    "runtime_unit": "μs",
+    "selection": "最高分 Accepted 个人提交",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwt6k2wwarjgoaoihbh8f25h/source.cu",
+    "structure": "短行（≤65536 元素）用 8-CTA cluster 将 X 保存在寄存器。长行多 CTA 交错，反向统计、正向写出，按实际驻留数限制协作网格。",
+    "submission_id": "cmwt6k2wwarjgoaoihbh8f25h",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwt6k2wwarjgoaoihbh8f25h",
+    "superseded_by": {
+      "candidate_id": "C-0bfcb15d4a04d762",
+      "checked_at": "2026-11-24T02:46:56+08:00",
+      "lesson_path": "shared_knowledge/official_solutions/practice-2026-11-23-layer-norm/cmwtlxa5jdzreteigzo26j42a/lesson.json",
+      "official_runtime": 224.86,
+      "points": 633.5844,
+      "submission_id": "cmwtlxa5jdzreteigzo26j42a",
+      "url": "https://competition.iquestlab.com/submissions/cmwtlxa5jdzreteigzo26j42a"
+    },
+    "title": "Layer Normalization",
+    "version": "全场第 69 次提交"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "related_problem_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-20/problems/frobenius-norm",
+    "https://competition.iquestlab.com/contests/practice-2026-11-18/problems/cosine-similarity"
+  ],
+  "requires_target_validation": true,
+  "source_candidate": "C-095891a4fc758540",
+  "source_problem": "practice-2026-11-23-layer-norm",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/layer-norm",
+  "source_sha256": "4310815aaa33796347be20b6c5ac6c080d8119e152d84bc19f06aa7b272ea04a",
+  "source_submission": "cmwt6k2wwarjgoaoihbh8f25h",
+  "source_task": "official-best",
+  "source_version": 1,
+  "task_families": [
+    "normalization",
+    "reduction"
+  ]
+}

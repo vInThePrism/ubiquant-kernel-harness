@@ -1,0 +1,102 @@
+{
+  "conditions": {
+    "gpu_model": "NVIDIA H20",
+    "measured_cases": [
+      "4096x4096",
+      "6144x4096",
+      "4096x7168",
+      "4096x8192",
+      "8192x8192"
+    ]
+  },
+  "current_problem_evidence": null,
+  "demonstrated_transfer_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/leaky-relu"
+  ],
+  "hypothesis": "spread128 把 4096 元素交给 512 线程，每线程两次 float4 读取。先遍历末 32 MiB 分块，块内连续，经 L2 加载并带 128 B 预取提示。",
+  "id": "lesson-4e1649579de4583e8bad",
+  "kind": "transfer_hypothesis",
+  "official_solution": {
+    "account": "KimLyu1997",
+    "benchmark_cases": [
+      "4096x4096",
+      "6144x4096",
+      "4096x7168",
+      "4096x8192",
+      "8192x8192"
+    ],
+    "case_count": 5,
+    "checked_at": "2026-11-23T19:45+08:00",
+    "contest": "2026-11-21",
+    "correctness": "向量需 16 字节对齐，访问顺序应是每个完整 tile 恰好一次的置换。cluster 尺寸与网格兼容时启用，窗口是缓存提示。",
+    "fallback": "扩展启动失败走同一核的普通启动，未对齐或剩余元素走标量路径。",
+    "file_bytes": 4056,
+    "file_sha256": "339722359b9de740a4da4e6ec8219d31a26897c4a057123f0ac380c212ad6123",
+    "gpu": "H20",
+    "historical_record_paths": [
+      "shared_knowledge/official_solutions/practice-2026-11-21-hard-sigmoid/cmwqwg8kcx3yx14fhbwiiuql6/history/history.json"
+    ],
+    "implementation": "输出前缀最多 64 MiB 设 persisting 窗口，偶数块启用两 CTA cluster 的 Spread 调度，寄存器内用 FMA 和 saturate 计算。",
+    "language": "CUDA C++",
+    "leaky_relu_followup": {
+      "checked_at": "2026-11-23T23:16:40+08:00",
+      "official_runtime": 390.51,
+      "points": 997.4853,
+      "submission_id": "cmwtef8wrchtthm5xp2s8l0ha",
+      "url": "https://competition.iquestlab.com/submissions/cmwtef8wrchtthm5xp2s8l0ha"
+    },
+    "observations": [
+      {
+        "observation": "此前 rotate_tail32 为 442.22 μs，spread128 纪录为 437.87 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwqveo56wyiva7s3e6ljwrdl"
+      },
+      {
+        "observation": "Leaky ReLU 复用这套访存和启动结构并替换激活函数，8 项合计 392.61 μs。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt65d9yand9oaoih77cryk2"
+      },
+      {
+        "observation": "Leaky ReLU 上一版只读向量加载为 510.35 μs，117.74 μs 为整组改动的观测差。",
+        "source_url": "https://competition.iquestlab.com/submissions/cmwt5shqxal29oavhsxaiiwgl"
+      }
+    ],
+    "official_runtime": 437.87,
+    "points": 875.2878,
+    "receipt_path": "shared_knowledge/official_solutions/practice-2026-11-21-hard-sigmoid/cmwqwg8kcx3yx14fhbwiiuql6/receipt.json",
+    "receipt_sha256": "6d158fee273e67d990e38d8d39a950375ac631e2beb57e5dcfff070fa6710b3b",
+    "runtime_unit": "μs",
+    "selection": "最高分 Accepted 个人提交",
+    "source_path": "shared_knowledge/official_solutions/practice-2026-11-21-hard-sigmoid/cmwqwg8kcx3yx14fhbwiiuql6/source.cu",
+    "structure": "spread128 把 4096 元素交给 512 线程，每线程两次 float4 读取。先遍历末 32 MiB 分块，块内连续，经 L2 加载并带 128 B 预取提示。",
+    "submission_id": "cmwqwg8kcx3yx14fhbwiiuql6",
+    "submission_url": "https://competition.iquestlab.com/submissions/cmwqwg8kcx3yx14fhbwiiuql6",
+    "title": "Hard Sigmoid",
+    "transfer_lineage": {
+      "baseline_us": 510.35,
+      "decision": "Leaky ReLU 前七次提交逐步调整向量读取、展开和线程数。第七次为 510.35 μs。第八次迁移整套分块遍历、缓存窗口和 cluster 调度，八项均通过。",
+      "result_us": 392.61,
+      "source_submission": "cmwqwg8kcx3yx14fhbwiiuql6",
+      "target_baseline_submission": "cmwt5shqxal29oavhsxaiiwgl",
+      "target_submission": "cmwt65d9yand9oaoih77cryk2"
+    },
+    "version": "spread128"
+  },
+  "origin": "official_ui",
+  "pattern_kind": "correctness_observation",
+  "related_problem_urls": [
+    "https://competition.iquestlab.com/contests/practice-2026-11-23/problems/leaky-relu",
+    "https://competition.iquestlab.com/contests/practice-2026-11-21/problems/gelu",
+    "https://competition.iquestlab.com/contests/practice-2026-11-20/problems/elu"
+  ],
+  "requires_target_validation": true,
+  "source_candidate": "C-032f6a7bfbe8e5c0",
+  "source_problem": "practice-2026-11-21-hard-sigmoid",
+  "source_problem_url": "https://competition.iquestlab.com/contests/practice-2026-11-21/problems/hard-sigmoid",
+  "source_sha256": "beab272898a8066183edc1b124dcec0771fa20143477a4e7e3fec5053f366877",
+  "source_submission": "cmwqwg8kcx3yx14fhbwiiuql6",
+  "source_task": "official-best",
+  "source_version": 1,
+  "task_families": [
+    "elementwise",
+    "activation"
+  ]
+}
